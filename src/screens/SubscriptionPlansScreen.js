@@ -1439,4 +1439,11 @@ const styles = StyleSheet.create({
   secondaryBtnText: { color: Colors.textGray, fontSize: 13, fontWeight: '700' },
 });
 
-export default SubscriptionPlansScreen;
+const SubscriptionRouteScreen = props => {
+  if (Platform.OS === 'ios') {
+    const Screen = require('./AppleMembershipScreen').default;
+    return <Screen {...props} />;
+  }
+  return <SubscriptionPlansScreen {...props} />;
+};
+export default SubscriptionRouteScreen;

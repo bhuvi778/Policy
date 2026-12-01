@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, StatusBar,
   FlatList, Dimensions, Share, Alert, Modal, ScrollView, Linking,
@@ -10,6 +10,7 @@ import { Colors } from '../theme/colors';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { searchMaterialContent } from '../services/contentMapper';
+import { requestNfcCard } from '../services/nfcRequests';
 
 const { width } = Dimensions.get('window');
 const CARD_W = (width - 40) / 2;
@@ -54,7 +55,7 @@ const CardPreview = ({ style, user, size = 'small' }) => {
       </View>
       <View style={[styles.cardFooterBar, { backgroundColor: style.accent + '30' }]}>
         <Text style={{ color: style.textColor, fontSize: size === 'small' ? 6 : 10 }}>
-          {user?.mobile || '9999999999'} • POLICYBHANDAR
+            {user?.mobile || 'Your mobile'} • POLICYBHANDAR
         </Text>
       </View>
     </View>
@@ -68,6 +69,8 @@ const SmartCardStyleScreen = ({ navigation }) => {
   const [previewVisible, setPreviewVisible] = useState(false);
   const [cardStyles, setCardStyles] = useState(STYLES);
   const [loading, setLoading] = useState(false);
+  const [booking, setBooking] = useState(false);
+  const bookingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -109,6 +112,7 @@ const SmartCardStyleScreen = ({ navigation }) => {
   };
 
   const handleShareWhatsApp = async () => {
+    if (!selectedStyle) return Alert.alert('Choose a style', 'Select a card style first.');
     try {
       const msg = `*NFC Visiting Card - ${selectedStyle?.label}*\n\nName: ${user?.name || 'Your Name'}\nMobile: ${user?.mobile || ''}\nCompany: POLICYBHANDAR\n\nGenerated via POLICYBHANDAR App`;
       const url = `whatsapp://send?text=${encodeURIComponent(msg)}`;
@@ -123,8 +127,15 @@ const SmartCardStyleScreen = ({ navigation }) => {
     }
   };
 
-  const handleBook = () => {
-    Alert.alert('Book NFC Card', 'Your NFC Visiting Card order has been placed!\nOur team will contact you shortly.', [{ text: 'OK' }]);
+  const handleBook = async () => {
+    if (bookingRef.current) return;
+    if (!selectedStyle) return Alert.alert('Choose a style', 'Select a card style first.');
+    bookingRef.current = true; setBooking(true);
+    try {
+      await requestNfcCard({ user, kind: 'NFC Visiting Card', details: `Style: ${selectedStyle.label} (${selectedStyle.id})` });
+      Alert.alert('Request received', 'Your physical card inquiry has been saved. Our team will contact you to confirm details, price and delivery. No payment has been taken.');
+    } catch (error) { Alert.alert('Request not confirmed', error.message || 'Please try again.'); }
+    finally { bookingRef.current = false; setBooking(false); }
   };
 
   const renderStyle = ({ item }) => (
@@ -147,10 +158,10 @@ const SmartCardStyleScreen = ({ navigation }) => {
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Choose Style</Text>
         <View style={styles.headerRight}>
-          <TouchableOpacity style={styles.iconBtn}>
+          <TouchableOpacity style={styles.iconBtn} onPress={() => Alert.alert('Physical NFC card', 'Choose a style to preview the layout, then send a card inquiry. Pricing and delivery are confirmed by our team. QR symbols in the layout are previews.')}>
             <MaterialIcons name="info-outline" size={22} color="#fff" />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.iconBtn}>
+          <TouchableOpacity style={styles.iconBtn} onPress={handleShareWhatsApp}>
             <MaterialIcons name="link" size={22} color="#fff" />
           </TouchableOpacity>
         </View>
@@ -173,8 +184,8 @@ const SmartCardStyleScreen = ({ navigation }) => {
 
       {/* Book Button */}
       <View style={[styles.bottomBar, { paddingBottom: insets.bottom + 10 }]}>
-        <TouchableOpacity style={styles.bookBtn} onPress={handleBook} activeOpacity={0.85}>
-          <Text style={styles.bookBtnTxt}>Book Your NFC Visiting Card</Text>
+        <TouchableOpacity style={styles.bookBtn} onPress={handleBook} disabled={booking} activeOpacity={0.85}>
+          <Text style={styles.bookBtnTxt}>{booking ? 'Sending request…' : 'Book Your NFC Visiting Card'}</Text>
         </TouchableOpacity>
       </View>
 
@@ -188,17 +199,17 @@ const SmartCardStyleScreen = ({ navigation }) => {
             </TouchableOpacity>
             <Text style={styles.headerTitle}>NFC Visiting Card - {selectedStyle?.label}</Text>
             <View style={styles.headerRight}>
-              <TouchableOpacity style={styles.iconBtn}>
-                <MaterialIcons name="picture-as-pdf" size={22} color="#fff" />
+              <TouchableOpacity style={styles.iconBtn} onPress={handleShareWhatsApp}>
+                <MaterialIcons name="share" size={22} color="#fff" />
               </TouchableOpacity>
-              <TouchableOpacity style={styles.iconBtn}>
+              <TouchableOpacity style={styles.iconBtn} onPress={() => { setPreviewVisible(false); navigation.navigate('MyProfile'); }}>
                 <MaterialIcons name="edit" size={22} color="#fff" />
               </TouchableOpacity>
             </View>
           </View>
 
           <ScrollView contentContainerStyle={[styles.previewScroll, { paddingBottom: insets.bottom + 100 }]}>
-            <Text style={styles.sampleLabel}>Sample Output:</Text>
+            <Text style={styles.sampleLabel}>Layout preview — final QR is supplied with the card.</Text>
 
             {/* Front / Back row */}
             <View style={styles.frontBackRow}>
@@ -210,7 +221,7 @@ const SmartCardStyleScreen = ({ navigation }) => {
                 <View style={[styles.backCard, { backgroundColor: selectedStyle?.bg }]}>
                   <MaterialIcons name="qr-code-2" size={60} color={selectedStyle?.textColor || '#fff'} />
                   <Text style={{ color: selectedStyle?.textColor || '#fff', fontSize: 9, marginTop: 4 }}>
-                    {user?.mobile || '9999999999'}
+                    {user?.mobile || 'Your mobile'}
                   </Text>
                 </View>
                 <Text style={styles.sideLabel}>Back</Text>
@@ -224,7 +235,7 @@ const SmartCardStyleScreen = ({ navigation }) => {
                 <View style={[styles.backFull, { backgroundColor: selectedStyle.bg }]}>
                   <MaterialIcons name="qr-code-2" size={100} color={selectedStyle.textColor || '#fff'} />
                   <Text style={{ color: selectedStyle.textColor, fontSize: 13, marginTop: 8 }}>
-                    📞 {user?.mobile || '9999999999'}
+                    📞 {user?.mobile || 'Your mobile'}
                   </Text>
                   <Text style={{ color: selectedStyle.accent, fontSize: 11, marginTop: 4 }}>
                     POLICYBHANDAR
@@ -238,7 +249,7 @@ const SmartCardStyleScreen = ({ navigation }) => {
           <View style={[styles.bottomBar, { paddingBottom: insets.bottom + 10 }]}>
             <TouchableOpacity style={styles.whatsappBtn} onPress={handleShareWhatsApp} activeOpacity={0.85}>
               <Ionicons name="logo-whatsapp" size={22} color="#fff" />
-              <Text style={styles.bookBtnTxt}>Share PDF on WhatsApp</Text>
+              <Text style={styles.bookBtnTxt}>Share Card Details</Text>
             </TouchableOpacity>
           </View>
         </View>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, StatusBar,
   TextInput, ScrollView, Alert, Linking, Image,
@@ -7,6 +7,7 @@ import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { Colors } from '../theme/colors';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
+import { googleReviewUrl, requestNfcCard } from '../services/nfcRequests';
 
 const GoogleNFCReviewScreen = ({ navigation }) => {
   const insets = useSafeAreaInsets();
@@ -17,8 +18,9 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
   const [reviewId, setReviewId] = useState('');
   const [qrTitle, setQrTitle] = useState('');
   const [customName, setCustomName] = useState(user?.name || '');
-  const [reviewType, setReviewType] = useState('direct'); // 'direct' | 'limited'
   const [finding, setFinding] = useState(false);
+  const [booking, setBooking] = useState(false);
+  const bookingRef = useRef(false);
 
   const findReviewId = async () => {
     if (!location.trim()) {
@@ -26,27 +28,27 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
       return;
     }
     setFinding(true);
-    // Simulate finding place — in production use Google Places API
-    setTimeout(() => {
-      setPlaceDetails(`ChIJ... (Place ID for "${location}")\nOpen Google Maps to find the exact Review ID.`);
-      setFinding(false);
-    }, 1200);
+    try {
+      await Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location.trim())}`);
+      setPlaceDetails('Find your business in Google Maps. Use its actual Google Place ID in the field below.');
+    } catch (_) { Alert.alert('Unable to open Maps', 'Please try again.'); }
+    finally { setFinding(false); }
   };
 
-  const handleEnterReviewId = () => {
-    if (!reviewId.trim()) {
-      Alert.alert('Required', 'Please enter a Review ID');
-      return;
-    }
-    Alert.alert('QR Generated', `Review ID: ${reviewId}\nTitle: ${qrTitle || 'Google Review'}\nThis QR will link directly to your Google Review page.`);
+  const handleEnterReviewId = async () => {
+    try { await Linking.openURL(googleReviewUrl(reviewId)); }
+    catch (error) { Alert.alert('Review page unavailable', error.message || 'Check the Google Place ID and try again.'); }
   };
 
-  const handleBook = () => {
-    Alert.alert(
-      'Book NFC Google Review Card',
-      'Your NFC Google Review Card order has been placed!\nOur team will contact you shortly.',
-      [{ text: 'OK' }]
-    );
+  const handleBook = async () => {
+    if (bookingRef.current) return;
+    bookingRef.current = true; setBooking(true);
+    try {
+      const reviewUrl = googleReviewUrl(reviewId);
+      await requestNfcCard({ user, kind: 'NFC Google Review Card', details: `Name on card: ${customName}\nTitle: ${qrTitle}\nBusiness: ${location}\nReview page: ${reviewUrl}` });
+      Alert.alert('Request received', 'Your physical card inquiry has been saved. Our team will confirm details, price and delivery. No payment has been taken.');
+    } catch (error) { Alert.alert('Request not confirmed', error.message || 'Please try again.'); }
+    finally { bookingRef.current = false; setBooking(false); }
   };
 
   const openGoogleMaps = () => {
@@ -64,10 +66,10 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Google Review</Text>
         <View style={styles.headerRight}>
-          <TouchableOpacity style={styles.iconBtn}>
+          <TouchableOpacity style={styles.iconBtn} onPress={() => Alert.alert('Google Review Card', 'Use the actual Google Place ID for your business. Open the review page to check it, then request a physical NFC card. This screen does not generate a downloadable QR image.')}>
             <MaterialIcons name="info-outline" size={22} color="#fff" />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.iconBtn}>
+          <TouchableOpacity style={styles.iconBtn} onPress={openGoogleMaps}>
             <MaterialIcons name="link" size={22} color="#fff" />
           </TouchableOpacity>
         </View>
@@ -78,7 +80,7 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
         keyboardShouldPersistTaps="handled"
       >
         {/* Find Review ID section */}
-        <Text style={styles.sectionTitle}>Find Review ID</Text>
+        <Text style={styles.sectionTitle}>Find Your Business</Text>
 
         <View style={styles.inputBox}>
           <TextInput
@@ -90,6 +92,7 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
             onSubmitEditing={findReviewId}
           />
         </View>
+        <TouchableOpacity style={styles.reviewIdBtn} disabled={finding} onPress={findReviewId}><Text style={styles.reviewIdBtnTxt}>{finding ? 'Opening Maps…' : 'Search Google Maps'}</Text></TouchableOpacity>
 
         {placeDetails ? (
           <View style={styles.placeResult}>
@@ -101,7 +104,7 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
         ) : (
           <View style={styles.placeResult}>
             <Text style={styles.placeLabel}>Review ID:</Text>
-            <Text style={styles.placePlaceholder}>Place details will appear here.</Text>
+            <Text style={styles.placePlaceholder}>Search Google Maps for your business, then enter its Google Place ID.</Text>
           </View>
         )}
 
@@ -109,7 +112,7 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
         <View style={styles.inputWithClear}>
           <TextInput
             style={styles.inputFlex}
-            placeholder="Enter Review ID"
+            placeholder="Enter Google Place ID"
             placeholderTextColor={Colors.textLight}
             value={reviewId}
             onChangeText={setReviewId}
@@ -122,14 +125,14 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
         {/* Enter Review ID Button */}
         <TouchableOpacity style={styles.reviewIdBtn} onPress={handleEnterReviewId} activeOpacity={0.85}>
           <MaterialIcons name="qr-code" size={20} color="#fff" />
-          <Text style={styles.reviewIdBtnTxt}>Enter Review ID</Text>
+          <Text style={styles.reviewIdBtnTxt}>Open Google Review Page</Text>
         </TouchableOpacity>
 
         {/* QR Title */}
         <View style={styles.inputWithClear}>
           <TextInput
             style={styles.inputFlex}
-            placeholder="Enter Title for QrCode"
+            placeholder="Title for your physical card request"
             placeholderTextColor={Colors.textLight}
             value={qrTitle}
             onChangeText={setQrTitle}
@@ -138,7 +141,7 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
             <MaterialIcons name="close" size={18} color={Colors.textGray} />
           </TouchableOpacity>
         </View>
-        <Text style={styles.hint}>Enter title for this QrCode to identify it later</Text>
+        <Text style={styles.hint}>This title will be included in your physical card inquiry.</Text>
 
         {/* Custom Name */}
         <View style={[styles.inputWithClear, styles.customNameBox]}>
@@ -159,29 +162,15 @@ const GoogleNFCReviewScreen = ({ navigation }) => {
             <MaterialIcons name="person" size={28} color={Colors.primary} />
           </View>
         </View>
-        <Text style={styles.hint}>Custom name and Image here if you want some other name on the card, click to change image</Text>
+        <Text style={styles.hint}>Name to print on the requested card.</Text>
 
-        {/* Review Type Radio */}
-        <View style={styles.radioRow}>
-          <TouchableOpacity style={styles.radioItem} onPress={() => setReviewType('direct')}>
-            <View style={[styles.radioOuter, reviewType === 'direct' && styles.radioOuterActive]}>
-              {reviewType === 'direct' && <View style={styles.radioInner} />}
-            </View>
-            <Text style={styles.radioLabel}>Direct Reviews</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.radioItem} onPress={() => setReviewType('limited')}>
-            <View style={[styles.radioOuter, reviewType === 'limited' && styles.radioOuterActive]}>
-              {reviewType === 'limited' && <View style={styles.radioInner} />}
-            </View>
-            <Text style={styles.radioLabel}>Limited Reviews</Text>
-          </TouchableOpacity>
-        </View>
+        <Text style={styles.hint}>Customers can leave their honest feedback on Google. Reviews are not filtered by rating.</Text>
       </ScrollView>
 
       {/* Book Button */}
       <View style={[styles.bottomBar, { paddingBottom: insets.bottom + 10 }]}>
-        <TouchableOpacity style={styles.bookBtn} onPress={handleBook} activeOpacity={0.85}>
-          <Text style={styles.bookBtnTxt}>Book Your NFC Google Review Card</Text>
+        <TouchableOpacity style={styles.bookBtn} onPress={handleBook} disabled={booking} activeOpacity={0.85}>
+          <Text style={styles.bookBtnTxt}>{booking ? 'Sending request…' : 'Book Your NFC Google Review Card'}</Text>
         </TouchableOpacity>
       </View>
     </View>

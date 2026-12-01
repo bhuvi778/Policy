@@ -1,0 +1,15 @@
+{
+  "bundleId": "com.policybhandar",
+  "appAppleId": null,
+  "subscriptionGroupId": "",
+  "products": [],
+  "backendVerified": false,
+  "sandboxPurchaseVerified": false,
+  "restoreVerified": false,
+  "refundNotificationVerified": false,
+  "iphoneQaVerified": false,
+  "reviewDemoAccountReady": false,
+  "privacyLabelsReviewed": false,
+  "physicalIphoneRecordingReady": false,
+  "verifiedAt": null
+}

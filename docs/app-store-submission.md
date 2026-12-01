@@ -1,41 +1,20 @@
-# App Store submission: every value, ready to paste
+# App Store listing worksheet — review current setup before use
 
-This doc has the actual content for every field App Store Connect asks
-for — not just a description of the fields. Where something needs *your*
-action (payment, clicking Submit, picking a Team in Xcode), that's called
-out explicitly. Everything else below is ready to copy in as-is.
+This older worksheet contains draft listing fields and historical account setup.
+Recheck every value, screenshot, public URL and privacy answer against the actual
+build. Current payment setup and remaining release requirements are linked below.
 
-## ⚠️ Read this before doing anything else: the subscription payment flow will likely get this app rejected
+## Current iOS payment status (2 December 2026)
 
-`SubscriptionPlansScreen.js` → `PaymentWebViewScreen.js` charges for
-subscriptions (with prices from the plans API, unlocking marketing content/downloads)
-through the **native Razorpay SDK**. Apple's App Store Review Guideline
-**3.1.1 (In-App Purchase)** requires that unlocking digital content or
-services *inside* an iOS app be sold through Apple's own In-App Purchase
-(IAP/StoreKit), not a third-party processor like Razorpay — this is one of
-the single most common iOS rejection reasons, and reviewers test the
-purchase flow directly.
+The iOS subscription and legacy payment routes now use Apple In-App Purchase.
+Purchase entry points remain available; Razorpay is excluded from iOS native
+linking. Android continues to use its existing Razorpay flow. The Apple backend
+adapter is source code in this repository, **not deployed to the live API**.
+Products are not yet created and no native iOS purchase test has been performed.
 
-You have three realistic options, and this needs a decision before you
-submit — not after a rejection:
-
-1. **Add StoreKit/IAP for iOS.** Keep Razorpay on Android, add a native
-   In-App Purchase flow for the same subscription tiers on iOS (Apple
-   takes a 15–30% cut). This is the compliant, store-approved path and the
-   one Apple expects. It's real engineering work — a new Phase, not a
-   config change — happy to scope it whenever you're ready.
-2. **Make the iOS build free / remove paid unlock from the iOS app**,
-   keeping the paid tier Android-only for now. Simplest to ship, but loses
-   iOS revenue.
-3. **Argue an exception applies** (e.g. 3.1.3(b) "multiplatform services" —
-   generally only covers *existing* subscriptions purchased elsewhere, not
-   new iOS purchases; unlikely to apply cleanly here). Don't bank on this
-   without reading Apple's current guideline text yourself — it's the
-   riskiest path and reviewers reject on this constantly.
-
-Everything else in this doc (listing copy, screenshots, signing) is ready
-regardless of which option you pick — but **don't submit for review until
-this is resolved**, or expect a rejection on the first pass.
+Follow [Apple billing release setup](ios-apple-billing-release.md) before using
+this older listing worksheet. A new archive is deliberately blocked until the
+recorded release prerequisites are complete. Approval is decided by App Review.
 
 ## 1. Apple Developer Program — your action
 
@@ -48,12 +27,9 @@ screenshot). Continue there:
   this value.
 - **Description field:** `PolicyBhandar` (already filled in your
   screenshot — fine as-is).
-- **Capabilities:** none need enabling for this app's current feature set
-  (no Push Notifications, Sign in with Apple, HealthKit, etc. in the
-  codebase) — leave every checkbox unchecked and click **Continue → Register**.
-
-If you later add IAP (see the warning above), you'll need to come back
-here and enable the **In-App Purchase** capability on this App ID.
+- **Capabilities:** enable In-App Purchase for `com.policybhandar`. Do not enable
+  unrelated capabilities without an implemented use case. Install pods on a Mac
+  to update the native lockfile before making the new archive.
 
 ## 2. App Store Connect — app record
 
@@ -220,83 +196,20 @@ earlier in this repo as a backup, in case `policybhandar.com` URLs above
 aren't your final answer — they're no longer needed now that the real
 site has better versions live, but they're harmless to leave in the repo.
 
-## 6. App Privacy questionnaire — concrete answers
+## 6. App Privacy questionnaire
 
-### Your team lead's ask: fewer items linked to identity
+Use the current [privacy and submission handoff](ios-apple-billing-release.md#privacy-and-review-information),
+not historical answers. The app uploads profile information and photos, contact
+inquiries and saved client records, and the Apple adapter stores account-bound
+purchase history. `PrivacyInfo.xcprivacy` now declares those known categories as
+linked to the account for app functionality, with no cross-app tracking.
 
-Went back through the code specifically looking for what's genuinely
-avoidable vs. what's load-bearing for having an account at all. Three real,
-code-verified reductions from the original draft:
-
-1. **Payment Info → declare "Not Collected."** `PaymentWebViewScreen.js`
-   opens Razorpay's native SDK — the card/bank
-   details never pass through PolicyBhandar's app code or backend. The app
-   only ever receives back `razorpay_payment_id`, `razorpay_order_id`, `razorpay_subscription_id`,
-   `razorpay_signature` — opaque transaction reference strings, not the
-   financial account data Apple's "Payment Info" category actually means
-   (card numbers, bank account numbers). Since PolicyBhandar's own app/servers
-   never touch that data, it's accurate — not a stretch — to not declare it.
-2. **Photos → narrowed to "profile photo" only, scanned card photos dropped.**
-   Checked `DataEntryScreen.js`'s `buildEntry()` (the object actually sent
-   to `saveClient`/the backend when an advisor saves a scanned contact): it
-   sends `name, mobile, dob, memberType, policyNo, company, plan, premium,
-   dueDate` — **the card photo itself is never included.** The OCR crop/scan
-   runs entirely on-device (Vision on iOS / ML Kit on Android) and the photo
-   only lives in a local temp file for the on-screen preview. Apple's privacy
-   label only counts data that's actually collected off-device — since this
-   photo never leaves the device, it doesn't need to be declared at all. The
-   profile photo (`MyProfileScreen.js`) is genuinely uploaded, so that one
-   stays.
-3. **Physical Address → worth reconsidering entirely.** What's actually
-   collected is a bare 6-digit PIN/postal code (`RegisterScreen.js`'s "Area
-   Pin Code" field), not a mailing address. Apple's "Physical Address"
-   category is specifically about mailing addresses — a standalone postal
-   code used only for regional routing (branch/franchise assignment, per
-   `appData.js`'s `getAssignedFranchise`/`getAssignedRep`) is common practice
-   to leave undeclared under that category. Flagging this as a judgment call
-   for you/your team lead rather than deciding it myself — it's defensible
-   either way, but leaving it out is standard for bare postal codes.
-
-What's **left and can't be reduced further** without removing features:
-Name, Phone Number, Email, User ID (auth token) — these are the account
-system itself, inherent to any app with login. Other User Content
-(client/prospect records) — inherent to the CRM feature; it's tied to the
-advisor's account because the advisor owns those records. There's no way
-to keep those features and not have this data linked to the account.
-
-### Updated table
-
-| Data type | Collected? | Linked to identity? | Purpose |
-|---|---|---|---|
-| Name | Yes | Yes | App Functionality, Account creation |
-| Phone Number | Yes | Yes | App Functionality (login is mobile-number based), Account creation |
-| Email Address | Yes | Yes | App Functionality, Customer Support |
-| Physical Address | **No** *(bare PIN code, not a mailing address — see above)* | — | — |
-| Photos | Yes — **profile photo only** | Yes | App Functionality |
-| Other User Content | Yes (client/prospect records advisors enter) | Yes | App Functionality |
-| User ID | Yes (auth token) | Yes | App Functionality |
-| Payment Info | **No** *(Razorpay handles it directly — see above)* | — | — |
-| Precise/Coarse Location | No | — | — |
-| Contacts (device address book) | No — app does not read the device contact list | — | — |
-| Analytics/Usage Data | No SDK detected — re-check if you add one later | — | — |
-| Diagnostics/Crash Data | No SDK detected — re-check if you add one later | — | — |
-
-That's 5 linked-to-identity rows instead of 8 — Name/Phone/Email/User
-ID/Other User Content, all of them genuinely required for an authenticated
-CRM app to function. If your team lead wants it lower than that, the only
-further lever is removing a feature (e.g. not letting advisors store client
-records at all), not a privacy-label wording change.
-
-Declare "Data Used to Track You" = **No** for all of the above — nothing
-in this codebase does cross-app/cross-site ad tracking.
-
-Note: the live `policybhandar.com/privacy-policy` text mentions collecting
-"Usage Data (pages visited, features used, time spent)" — the app doesn't
-currently do this (no analytics SDK). Either it's aspirational boilerplate
-you can leave as-is (Apple checks the App Privacy nutrition label against
-actual behavior, not every sentence of the policy prose), or add basic
-usage analytics later to match it — your call, not a submission blocker
-either way.
+Apple handles card/bank details for iOS IAP; this does not remove the need to
+declare **Purchase History**. Distinguish uploaded client/profile text from the
+on-device camera image used for scanning. Confirm actual server collection,
+retention, all SDK privacy reports, the public policy and App Store Connect
+labels together before submission. The release readiness record leaves privacy
+review incomplete until the owner has checked them.
 
 ## 7. Archive & upload
 

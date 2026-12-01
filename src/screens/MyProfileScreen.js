@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Linking,
   NativeModules,
   Platform,
   ScrollView,
@@ -242,7 +243,7 @@ const MyProfileScreen = ({ navigation }) => {
     if (deleteRequestLoading) return;
     Alert.alert(
       'Delete My Account',
-      'This will permanently delete your account and profile. This cannot be undone.',
+      'This will permanently delete your account and profile. This cannot be undone.' + (Platform.OS === 'ios' ? '\n\nDeleting your app account does not cancel an Apple subscription. You can cancel it in Apple Account → Subscriptions. You can still delete your account now.' : ''),
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -538,6 +539,9 @@ const MyProfileScreen = ({ navigation }) => {
             </>
           )}
         </TouchableOpacity>
+        {Platform.OS === 'ios' ? <TouchableOpacity style={styles.deleteAccountBtn} onPress={() => Linking.openURL('https://apps.apple.com/account/subscriptions').catch(() => Alert.alert('Apple subscriptions', 'Open Settings → Apple Account → Subscriptions.'))}>
+          <Text style={styles.deleteAccountText}>Manage Apple Subscriptions</Text>
+        </TouchableOpacity> : null}
       </ScrollView>
       <ProfileImageCropModal image={cropImage} onCancel={() => setCropImage(null)} onConfirm={(image) => { setProfileImage(image); setCropImage(null); }} />
     </View>

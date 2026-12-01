@@ -66,11 +66,12 @@ test('download access agrees with membership and respects nested admin plan limi
 function cardMocks(store) {
   const native = new Proxy({ Dimensions: { get: () => ({ width: 400 }) }, StyleSheet: { create: value => value }, Platform: { OS: 'android' } }, { get: (value, key) => value[key] || key });
   return {
-    react: { createElement: element, useState: value => [typeof value === 'function' ? value() : value, () => {}], useEffect: () => {} },
+    react: { createElement: element, useState: value => [typeof value === 'function' ? value() : value, () => {}], useRef: value => ({current:value}), useEffect: () => {} },
     'react-native': native, 'react-native-vector-icons/MaterialIcons': () => null, 'react-native-vector-icons/Ionicons': () => null,
     '../theme/colors': { Colors: {} }, '../utils/distribution': { IS_PLAY_STORE_BUILD: store },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
     '../context/AuthContext': { useAuth: () => ({ user: {} }) }, '../services/contentMapper': {}, '../services/appData': {},
+    '../services/nfcRequests': {},
     '../assets/images/policybhandar_logo.png': 'fixture-image',
   };
 }
@@ -111,7 +112,7 @@ test('Buy Now creates one backend order and passes native Razorpay checkout rath
   mocks['../services/api'] = { createPaymentOrder: async () => { orders++; return { data: { success: true, key: 'fixture', data: { id: 'order_fixture', amount: 11800, currency: 'INR' }, url: 'https://play.google.com/store/apps' } }; } };
   const screen = load('src/screens/SubscriptionPlansScreen.js', mocks).default;
   const navigation = { navigate: (...args) => navigations.push(args), isFocused: () => true };
-  const render = () => { index = 0; return screen({ navigation }); };
+  const render = () => { index = 0; let tree = screen({ navigation }); while (typeof tree?.type === 'function') tree = tree.type(tree.props); return tree; };
   const buy = () => flatten(render()).find(node => node.props?.onPress && JSON.stringify(node.props.children).includes('Buy Now'));
   await buy().props.onPress();
   assert.equal(orders, 1);

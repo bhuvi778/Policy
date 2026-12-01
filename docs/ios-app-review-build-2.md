@@ -1,3 +1,5 @@
+> Historical build-2 record. Its Razorpay and hidden-plan decisions are superseded by [the current Apple billing setup](ios-apple-billing-release.md). Do not use this document as current submission instructions.
+
 # iOS App Review: build 2 (Oct 2026)
 
 A record of the first App Store review result, the decisions made in response, what changed in build 2, and what is left to do. The branch is `ios/app-review-build-2`.

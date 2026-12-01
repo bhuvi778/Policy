@@ -31,7 +31,9 @@ const SECTIONS = [
   },
   {
     title: '5. Subscription & Payments',
-    body: 'Premium features require an active subscription. Plan availability, pricing, and validity are shown dynamically from the backend when available.',
+    body: Platform.OS === 'ios'
+      ? 'Memberships unlock digital marketing tools and content, not insurance or financial products. New iOS subscriptions use Apple In-App Purchase. The App Store shows the localized price and subscription period before confirmation. Payment is charged to your Apple Account. Subscriptions renew automatically unless cancelled at least 24 hours before the current period ends. Manage or cancel in Apple Account settings. Restore Purchases in Membership Plans to recover access for the PolicyBhandar account used to buy the plan. Account deletion does not cancel an Apple subscription. Refund requests for Apple purchases are handled by Apple. Existing separately managed memberships remain accessible.'
+      : 'Premium features require an active subscription. Plan availability, pricing, and validity are shown dynamically from the backend when available.',
   },
   {
     title: '6. Prohibited Activities',
@@ -72,7 +74,7 @@ const TermsScreen = ({ navigation }) => {
       <View style={styles.banner}>
         <MaterialIcons name="description" size={36} color={Colors.primary} />
         <Text style={styles.bannerTitle}>Terms & Conditions</Text>
-        <Text style={styles.bannerDate}>Last updated: 1 July 2026</Text>
+        <Text style={styles.bannerDate}>Last updated: 2 December 2026</Text>
         <Text style={styles.bannerDesc}>Please read these terms carefully before using POLICYBHANDAR.</Text>
       </View>
 

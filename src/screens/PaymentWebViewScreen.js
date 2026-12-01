@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Linking, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Linking, Platform, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -295,4 +295,11 @@ const styles = StyleSheet.create({
   },
 });
 
-export default PaymentWebViewScreen;
+const PaymentRouteScreen = props => {
+  if (Platform?.OS === 'ios') {
+    const Screen = require('./AppleMembershipScreen').default;
+    return <Screen {...props} />;
+  }
+  return <PaymentWebViewScreen {...props} />;
+};
+export default PaymentRouteScreen;

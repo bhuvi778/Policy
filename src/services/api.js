@@ -701,6 +701,9 @@ export const getDownloadJob = (jobId) =>
   apiRequest(`/api/materials/download-job/${jobId}`, { cache: false, timeout: 8000 });
 
 export const getPlans = (options = {}) => apiRequest('/api/plans', options);
+export const getAppleBillingCatalog = (options = {}) => apiRequest('/api/payments/apple/catalog', { ...options, cache: false });
+export const prepareApplePurchase = (body, options = {}) => apiRequest('/api/payments/apple/begin', { ...options, method: 'POST', body, cache: false });
+export const verifyApplePurchase = (body, options = {}) => apiRequest('/api/payments/apple/verify', { ...options, method: 'POST', body, cache: false, timeout: 30000 });
 
 export const createPaymentOrder = (body) =>
   apiRequest('/api/payments/create-order', {
