@@ -95,6 +95,7 @@ export const AuthProvider = ({ children }) => {
   const [authLoading,    setAuthLoading]    = useState(true);
   const [onboardingDone, setOnboardingDone] = useState(false);
   const [logoutVersion,  setLogoutVersion]  = useState(0);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const authEpochRef = useRef(0);
   const userRef = useRef(user);
   const tokenRef = useRef(token);
@@ -103,6 +104,41 @@ export const AuthProvider = ({ children }) => {
   const profileRequestRef = useRef(null);
   const profileReadVersionRef = useRef(0);
   const lastProfileRefreshRef = useRef(0);
+  const authCleanupRef = useRef(null);
+
+  const clearSession = useCallback((expectedEpoch, expired = false) => {
+    if (expectedEpoch !== authEpochRef.current) return Promise.resolve(false);
+    authEpochRef.current += 1;
+    profileReadVersionRef.current += 1;
+    profileRequestRef.current = null;
+    lastProfileRefreshRef.current = 0;
+    userRef.current = null;
+    tokenRef.current = null;
+    setAuthToken(null);
+    setUser(null);
+    setToken(null);
+    setSessionExpired(expired);
+    setLogoutVersion(value => value + 1);
+    // Only authentication keys are cleared. Pending payments and profile edits
+    // remain scoped to their owner and can resume after a fresh login.
+    const cleanup = (async () => {
+      try {
+        await Storage.setItem(FORCE_LOGOUT_KEY, 'true');
+        await clearAuthStorage();
+      } catch (err) {
+        console.log('Logout cleanup failed:', err.message);
+      }
+      return true;
+    })();
+    authCleanupRef.current = cleanup;
+    return cleanup;
+  }, []);
+
+  const sessionEpoch = authEpochRef.current;
+  const handleUnauthorized = useCallback(error => {
+    if (error?.response?.status !== 401) return Promise.resolve(false);
+    return clearSession(sessionEpoch, true);
+  }, [clearSession, sessionEpoch]);
 
   useEffect(() => {
     loadSession();
@@ -136,10 +172,14 @@ export const AuthProvider = ({ children }) => {
         return mergedUser;
       }
     } catch (err) {
+      if (err?.response?.status === 401 && isCurrentRead()) {
+        await clearSession(epoch, true);
+        return null;
+      }
       console.log('Failed to fetch fresh user profile from backend:', err.message);
     }
     return null;
-  }, []);
+  }, [clearSession]);
 
   const loadSession = async () => {
     try {
@@ -158,8 +198,8 @@ export const AuthProvider = ({ children }) => {
         return;
       }
       const parsedStoredUser = storedUser ? await restoreProfileSupplement(JSON.parse(storedUser)) : null;
-      if (parsedStoredUser) setUser(parsedStoredUser);
       if (storedToken) {
+        if (parsedStoredUser) setUser(parsedStoredUser);
         tokenRef.current = storedToken;
         const epoch = authEpochRef.current;
         setToken(storedToken);
@@ -174,6 +214,7 @@ export const AuthProvider = ({ children }) => {
   // Called after OTP verify — save token immediately
   const loginWithToken = async (authToken, userData = null) => {
     try {
+      await authCleanupRef.current;
       const epoch = authEpochRef.current + 1;
       authEpochRef.current = epoch;
       await Storage.removeItem(FORCE_LOGOUT_KEY);
@@ -181,6 +222,7 @@ export const AuthProvider = ({ children }) => {
       setToken(authToken);
       tokenRef.current = authToken;
       setAuthToken(authToken);
+      setSessionExpired(false);
       const normalizedUser = userData ? await restoreProfileSupplement(extractUserData(userData) || userData) : null;
       if (normalizedUser) {
         await Storage.setItem(USER_KEY, JSON.stringify(normalizedUser));
@@ -194,6 +236,7 @@ export const AuthProvider = ({ children }) => {
   // Called after registration
   const login = async (userData, authToken) => {
     try {
+      await authCleanupRef.current;
       const epoch = authEpochRef.current + 1;
       authEpochRef.current = epoch;
       const normalizedUser = await restoreProfileSupplement(extractUserData(userData) || userData);
@@ -205,6 +248,7 @@ export const AuthProvider = ({ children }) => {
       setToken(authToken);
       tokenRef.current = authToken;
       setAuthToken(authToken);
+      setSessionExpired(false);
       refreshProfileInBackground(normalizedUser, epoch, { force: true });
     } catch (_) {}
   };
@@ -233,20 +277,7 @@ export const AuthProvider = ({ children }) => {
     return null;
   };
 
-  const logout = async () => {
-    authEpochRef.current += 1;
-    setAuthToken(null);
-    setUser(null);
-    setToken(null);
-    tokenRef.current = null;
-    setLogoutVersion((value) => value + 1);
-    try {
-      await Storage.setItem(FORCE_LOGOUT_KEY, 'true');
-      await clearAuthStorage();
-    } catch (err) {
-      console.log('Logout cleanup failed:', err.message);
-    }
-  };
+  const logout = () => clearSession(authEpochRef.current);
 
   const refreshProfile = useCallback(async (options = {}) => {
     if (!token) return;
@@ -286,7 +317,7 @@ export const AuthProvider = ({ children }) => {
 
   return (
     <AuthContext.Provider value={{
-      user, token, authLoading, onboardingDone,
+      user, token, authLoading, onboardingDone, sessionExpired, handleUnauthorized,
       logoutVersion,
       login, loginWithToken, register, checkMobile, logout, markOnboardingDone, refreshProfile, saveProfileChanges,
     }}>

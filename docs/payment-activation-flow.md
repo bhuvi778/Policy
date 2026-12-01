@@ -5,7 +5,7 @@
 Membership plans, Buy Now, Upgrade and card booking remain available. Both
 Android distribution channels and the shared iOS JavaScript code retain the
 purchase routes. The `play` native constant no longer disables purchasing.
-Version 49 supersedes the access-only v48 build.
+Version 49 supersedes the access-only v48 build; version 50 adds rejected-session recovery.
 
 The official react-native-razorpay 3.0.0 SDK opens the backend-created order or
 subscription. Its receipt is validated against that checkout and sent to the
@@ -47,17 +47,42 @@ native order. WebView intercepts store URLs and intent browser fallbacks; only
 supported installed UPI app schemes open externally. Hosted checkout requires
 server callback/webhook processing and a fresh authenticated access check.
 
-## Limits requiring server or device verification
+## Rejected-session recovery and device diagnosis (2026-12-01)
 
-No authenticated real payment, money movement or admin mutation was performed.
-No phone was connected for this build. The inspected backend has no payment
-ledger/webhook and no deployed backend changes were made. Full recovery when the
-app is killed before the native receipt callback requires backend payment
+The connected moto g96 5G had the Play-installed v47 / 1.0.46 app, installed by
+com.android.vending. Its profile request logged Not authorized to access this
+route. The legacy checkout catch hides every exception behind Online checkout
+is not available right now and a WhatsApp request message. This made rejected
+login credentials look like a Razorpay outage. The exact generic message was
+removed in commit f6da651 and is absent from the signed v49 APK.
+
+Version 50 invalidates the current session on an authenticated profile/order/
+verification HTTP 401 and shows a clear sign-in notice. It does not expire a
+session for a timeout, 403 or server 5xx error. A profile cache without a token
+cannot restore a signed-in app. Session epochs prevent a late old 401 from
+signing out a newer login. New sign-ins wait for old auth-storage cleanup;
+account-scoped pending payment receipts and profile edits are retained.
+
+Physical QA used a separate debug app with the Razorpay 3.0.0 native module and
+current JavaScript. Its authorized Health Agent order opened native Razorpay
+checkout showing INR 3,539 and the Google Pay option. Checkout was cancelled
+with Yes, exit, and returned to the app's retry/status screen. The Pay button
+was not pressed; no charge, paid receipt verification or membership activation
+was tested. The old Play-installed app was not replaced or uninstalled; its
+app-signing certificate differs from the local upload certificate. Re-login
+in the original app is being checked separately in the device report under
+outputs/payment-diagnosis-2026-12-01/diagnosis.json.
+
+## Limits requiring server or transaction verification
+
+No money movement or admin mutation was performed. The inspected backend has no
+payment ledger/webhook and no backend changes were deployed. Full recovery when
+the app is killed before the native receipt callback requires backend payment
 reconciliation. Re-verification must be made idempotent on the server for strict
 once-only processing; the client fresh-profile check reduces repeated writes
 but cannot provide that server guarantee. Verify server-side ownership, amount,
 plan and selected permissions against the originally created order before
-production charging; this source currently relies primarily on receipt HMAC.
+production charging; the inspected source primarily checks receipt HMAC.
 
 Plans use real API records only. A failed plan refresh retains previously loaded
 real records and shows the error; first-load failure does not invent purchasable
@@ -66,7 +91,7 @@ and every 15 seconds while visible. Personal profile edits cannot block it.
 
 ## Build and validation
 
-Rebuild native apps; a JavaScript-only update cannot add the SDK. Android v49
+Rebuild native apps; a JavaScript-only update cannot add the SDK. Android v50
 includes all four ABIs and the original upload signature. On macOS run pod
 install inside ios, then archive; no iOS native archive was produced on Windows.
 Run node --test --test-concurrency=2 tests/*.test.cjs. Fixture tests cover native

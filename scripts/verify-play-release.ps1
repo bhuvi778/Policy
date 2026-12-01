@@ -1,6 +1,6 @@
 param(
-  [int]$VersionCode = 49,
-  [string]$VersionName = '1.0.48',
+  [int]$VersionCode = 50,
+  [string]$VersionName = '1.0.49',
   [string]$OutputDirectory = '',
   [string]$PythonCommand = 'python'
 )

@@ -106,26 +106,85 @@ test('expired and pending subscriptions cannot unlock access through stale flags
   assert.equal(getSubscriptionInfo({ subscription: { status: 'active', planId: { name: 'Gold' } } }).name, 'Gold');
 });
 
-function authHarness({ initialUser = { name: 'Fixture', hasActivePlan: false }, profile, syncQueued = async () => null } = {}) {
+function authHarness({ initialUser = { name: 'Fixture', hasActivePlan: false }, initialToken = 'fixture-token', profile, syncQueued = async () => null, cleanupWait } = {}) {
   let index = 0;
   const hooks = [];
   const storage = new Map();
+  const effects = [];
   let reads = 0;
   const React = {
     createContext: () => ({ Provider: 'Provider' }), createElement: (type, props) => ({ type, props }),
-    useState(value) { const key = index++; if (!(key in hooks)) hooks[key] = key === 0 ? initialUser : key === 1 ? 'fixture-token' : value; return [hooks[key], next => { hooks[key] = typeof next === 'function' ? next(hooks[key]) : next; }]; },
+    useState(value) { const key = index++; if (!(key in hooks)) hooks[key] = key === 0 ? initialUser : key === 1 ? initialToken : value; return [hooks[key], next => { hooks[key] = typeof next === 'function' ? next(hooks[key]) : next; }]; },
     useRef(value) { const key = index++; return hooks[key] ||= { current: value }; },
-    useEffect() { index++; }, useCallback(fn) { index++; return fn; },
+    useEffect(fn) { index++; effects.push(fn); }, useCallback(fn) { index++; return fn; },
   };
   const api = { setAuthToken() {}, getProfile: async options => { reads++; assert.equal(options.token, 'fixture-token'); assert.equal(options.cache, false); return { data: await profile(reads) }; } };
   const context = loader({
     react: React, 'react-native': { AppState: {} }, '../services/api': api,
-    '../services/storage': { __esModule: true, default: { setItem: async (key, value) => storage.set(key, value), removeItem: async key => storage.delete(key) } },
+    '../services/storage': { __esModule: true, default: { getItem: async key => storage.get(key), setItem: async (key, value) => storage.set(key, value), removeItem: async key => storage.delete(key), multiRemove: async keys => { if (cleanupWait) await cleanupWait; keys.forEach(key => storage.delete(key)); } } },
     '../services/profileSupplement': { restoreProfileSupplement: async x => x, persistProfileSupplement: async () => {} },
     '../services/profileSync': { syncQueuedProfile: syncQueued, queueProfileUpdate: async x => x },
   })('src/context/AuthContext.js');
-  return { context, render() { index = 0; return context.AuthProvider({}).props.value; }, reads: () => reads };
+  return { context, storage, mount: () => effects[0](), render() { index = 0; return context.AuthProvider({}).props.value; }, reads: () => reads };
 }
+
+test('cached profile without an authentication token cannot restore a signed-in app', async () => {
+  const h = authHarness({ initialUser: null, initialToken: null, profile: async () => { throw Error('Profile must not be requested without a token'); } });
+  h.storage.set('@policybhandar_user', JSON.stringify({ name: 'Cached member', hasActivePlan: true }));
+  h.render(); h.mount(); await settle();
+  assert.equal(h.render().user, null); assert.equal(h.render().token, null);
+  assert.equal(h.render().authLoading, false); assert.equal(h.reads(), 0);
+});
+
+test('rejected saved session returns to login while retaining pending payments and profile edits', async () => {
+  const h = authHarness({ profile: async () => { throw Object.assign(Error('Not authorized'), { response: { status: 401 } }); } });
+  h.storage.set('@policybhandar_token', 'fixture-token');
+  h.storage.set('@policybhandar_payment_pending_v1:fixture', 'payment-fixture');
+  h.storage.set('@profile_pending_fixture', 'profile-fixture');
+  await h.render().refreshProfile({ force: true, membershipOnly: true });
+  const auth = h.render();
+  assert.equal(auth.user, null); assert.equal(auth.token, null); assert.equal(auth.sessionExpired, true);
+  assert.equal(h.storage.has('@policybhandar_token'), false);
+  assert.equal(h.storage.get('@policybhandar_payment_pending_v1:fixture'), 'payment-fixture');
+  assert.equal(h.storage.get('@profile_pending_fixture'), 'profile-fixture');
+});
+
+test('server failure and timeout preserve the current login instead of expiring it', async () => {
+  for (const error of [Object.assign(Error('Server unavailable'), { response: { status: 503 } }), Error('Request timed out')]) {
+    const h = authHarness({ profile: async () => { throw error; } });
+    await h.render().refreshProfile({ force: true, membershipOnly: true });
+    assert.equal(h.render().token, 'fixture-token');
+    assert.equal(h.render().sessionExpired, false);
+  }
+});
+
+test('an old 401 cannot sign out a newer login, even when its token string is unchanged', async () => {
+  let reject;
+  const old = new Promise((_, fail) => { reject = fail; });
+  const h = authHarness({ profile: async count => count === 1 ? old : { name: 'New login' } });
+  const auth = h.render();
+  const read = auth.refreshProfile({ force: true, membershipOnly: true });
+  await auth.loginWithToken('fixture-token', { name: 'New login' });
+  reject(Object.assign(Error('Not authorized'), { response: { status: 401 } }));
+  await read; await settle();
+  assert.equal(await auth.handleUnauthorized({ response: { status: 401 } }), false);
+  assert.equal(h.render().user.name, 'New login');
+  assert.equal(h.render().sessionExpired, false);
+});
+
+test('a fresh login waits for earlier authentication cleanup so its token survives', async () => {
+  let release;
+  const h = authHarness({ cleanupWait: new Promise(resolve => { release = resolve; }), profile: async () => ({ name: 'New login' }) });
+  const auth = h.render();
+  const invalidation = auth.handleUnauthorized({ response: { status: 401 } });
+  const login = auth.loginWithToken('fixture-token', { name: 'New login' });
+  await settle();
+  assert.equal(h.render().user, null);
+  release(); await invalidation; await login; await settle();
+  assert.equal(h.storage.get('@policybhandar_token'), 'fixture-token');
+  assert.equal(h.storage.has('@policybhandar_force_logged_out'), false);
+  assert.equal(h.render().sessionExpired, false);
+});
 
 test('pending profile edits no longer prevent admin membership reads', async () => {
   const h = authHarness({ profile: async () => ({ name: 'Fixture', activePlan: { id: 'admin', name: 'Assigned Plan' } }), syncQueued: async user => ({ user, synced: false }) });
@@ -170,7 +229,7 @@ test('fresh revoked membership removes stale active-plan fields while keeping pe
   assert.equal(getSubscriptionInfo(merged).active, false);
 });
 
-function paymentHarness({ response, sdkError, verificationError, active = true, hosted = false, pendingPayment, profile, mode = 'direct', storageError = false } = {}) {
+function paymentHarness({ response, sdkError, verificationError, active = true, hosted = false, pendingPayment, profile, mode = 'direct', storageError = false, onUnauthorized } = {}) {
   let index = 0;
   const hooks = [], effects = [], alerts = [], verifiedBodies = [], resets = [], openedUrls = [], refreshes = [];
   let opened = 0;
@@ -188,7 +247,7 @@ function paymentHarness({ response, sdkError, verificationError, active = true, 
     'react-native': { View: 'View', Text: 'Text', TouchableOpacity: 'Button', StatusBar: 'StatusBar', ActivityIndicator: 'Spinner', StyleSheet: { create: x => x }, Alert: { alert: (...args) => alerts.push(args) }, AppState: { addEventListener: () => ({ remove() {} }) }, Linking: { canOpenURL: async () => false, openURL: async url => openedUrls.push(url) } },
     'react-native-webview': { WebView: 'WebView' }, 'react-native-vector-icons/MaterialIcons': () => null,
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0 }) },
-    '../theme/colors': { Colors: {} }, '../context/AuthContext': { useAuth: () => ({ user: { _id: 'fixture-user' }, token: 'fixture-token', refreshProfile: async options => { refreshes.push(options); return profile || { activePlan: active ? { _id: 'plan_fixture' } : null, planExpiryDate: active ? '2099-01-01' : null }; } }) },
+    '../theme/colors': { Colors: {} }, '../context/AuthContext': { useAuth: () => ({ user: { _id: 'fixture-user' }, token: 'fixture-token', handleUnauthorized: onUnauthorized, refreshProfile: async options => { refreshes.push(options); return profile || { activePlan: active ? { _id: 'plan_fixture' } : null, planExpiryDate: active ? '2099-01-01' : null }; } }) },
     '../services/paymentRecovery': { savePendingPayment: async () => { if (storageError) throw Error('Storage full'); }, clearPendingPayment: async () => {} },
     '../services/appData': { getSubscriptionInfo }, '../services/api': api, '../services/paymentCheckout': service,
     'react-native-razorpay': { __esModule: true, default: { open: async () => { opened++; if (sdkError) throw sdkError; return response; } } },
@@ -236,6 +295,16 @@ test('checkout cancellation does not submit verification or activate a plan', as
   await settle();
   assert.equal(h.verifiedBodies.length, 0);
   assert.equal(h.refreshes.length, 0);
+  assert.equal(h.resets.length, 0);
+});
+
+test('payment verification rejected by authentication requests login instead of showing a generic payment error', async () => {
+  let expired = 0;
+  const h = paymentHarness({ verificationError: { response: { status: 401 } }, onUnauthorized: async error => { assert.equal(error.response.status, 401); expired++; return true; }, response: { razorpay_order_id: 'order_fixture', razorpay_payment_id: 'pay_fixture', razorpay_signature: 'fixture' } });
+  h.effects.forEach(effect => effect()); await settle();
+  assert.equal(expired, 1);
+  assert.equal(h.verifiedBodies.length, 1);
+  assert.equal(h.alerts.length, 0);
   assert.equal(h.resets.length, 0);
 });
 

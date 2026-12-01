@@ -12,7 +12,7 @@ import { savePendingPayment, clearPendingPayment } from '../services/paymentReco
 
 const PaymentWebViewScreen = ({ navigation, route }) => {
   const insets = useSafeAreaInsets();
-  const { refreshProfile, token, user } = useAuth();
+  const { refreshProfile, token, user, handleUnauthorized } = useAuth();
   const webRef = useRef(null);
   const alive = useRef(true);
   const session = useRef(token);
@@ -81,6 +81,7 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
       await savePendingPayment(user, checkout, response, true).catch(() => {});
       await checkMembership();
     } catch (error) {
+      if (isCurrent() && await handleUnauthorized?.(error)) return;
       if (isCurrent()) {
         setPhase('pending');
         setLoading(false);
@@ -88,7 +89,7 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
         Alert.alert('Confirmation pending', error?.data?.error || error?.message || 'Unable to verify payment. Please check status or contact support.');
       }
     } finally { busy.current = false; }
-  }, [checkMembership, checkout, isCurrent, user]);
+  }, [checkMembership, checkout, handleUnauthorized, isCurrent, user]);
 
   const openNativeCheckout = useCallback(async () => {
     if (busy.current || !checkout || !isCurrent() || receipt.current) return;

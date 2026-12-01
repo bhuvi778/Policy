@@ -272,7 +272,7 @@ const PlanCard = ({ plan, selected, recommended, onPress }) => {
 
 const SubscriptionPlansScreen = ({ navigation, route }) => {
   const insets = useSafeAreaInsets();
-  const { user, refreshProfile, logout } = useAuth();
+  const { user, token, refreshProfile, logout, handleUnauthorized } = useAuth();
   const profileRole = getUserProfileRole(user || {});
   const fromRegistration = !!route?.params?.fromRegistration;
   const subscription = getSubscriptionInfo(user);
@@ -297,6 +297,8 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
   const owner = paymentOwner(user);
   const currentOwner = useRef(owner);
   currentOwner.current = owner;
+  const currentToken = useRef(token);
+  currentToken.current = token;
 
   useEffect(() => {
     let current = true;
@@ -574,6 +576,7 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
     setPaymentMode(mode);
     try {
       const pending = await readPendingPayment(user);
+      if (currentOwner.current !== owner || currentToken.current !== token) return;
       if (pending) { setPendingPayment(pending); resumePayment(pending); return; }
       const explicitSelectedAddons = addonOptions
         .filter((option) => selectedAddonIds.includes(option.id))
@@ -595,7 +598,7 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
       const res = mode === 'trial'
         ? await createPaymentSubscription(body)
         : await createPaymentOrder(body);
-      if (currentOwner.current !== owner || navigation.isFocused?.() === false) return;
+      if (currentOwner.current !== owner || currentToken.current !== token || navigation.isFocused?.() === false) return;
       const details = getCheckoutDetails(res.data, mode);
       if (details.nativeReady) {
         setCheckoutVisible(false);
@@ -635,6 +638,8 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
 
       throw new Error('The server did not return a valid Razorpay order or secure payment link.');
     } catch (err) {
+      if (currentOwner.current !== owner || currentToken.current !== token) return;
+      if (await handleUnauthorized?.(err)) return;
       Alert.alert(
         'Payment link unavailable',
         `${err?.data?.error || err?.message || 'Online checkout is not available right now.'} You can contact support for activation.`,

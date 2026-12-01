@@ -462,7 +462,7 @@ const LoginScreen = ({ navigation }) => {
   const [loading, setLoading] = useState(false);
   const [otpVisible, setOtpVisible] = useState(false);
   const [forgotVisible, setForgotVisible] = useState(false);
-  const { loginWithToken } = useAuth();
+  const { loginWithToken, sessionExpired } = useAuth();
   const isSignupMode = authMode === AUTH_MODE.SIGNUP;
 
   const logoOpacity = useRef(new Animated.Value(0)).current;
@@ -766,6 +766,9 @@ const LoginScreen = ({ navigation }) => {
           </Animated.View>
 
           <Animated.View style={[styles.form, { opacity: formOpacity, transform: [{ translateY: formTranslate }] }]}>
+            {sessionExpired && !isSignupMode ? <Text style={styles.sessionNotice} accessibilityRole="alert">
+              Your session has expired. Please log in again to continue and make payments.
+            </Text> : null}
             <View style={styles.modeSwitch}>
               <TouchableOpacity
                 style={[styles.modeTab, authMode === AUTH_MODE.LOGIN && styles.modeTabActive]}
@@ -1073,6 +1076,7 @@ const styles = StyleSheet.create({
     color: Colors.textGray,
     fontWeight: '600',
   },
+  sessionNotice: { backgroundColor: '#FFF3CD', color: '#664D03', padding: 12, borderRadius: 6, marginBottom: 18, fontSize: 14, lineHeight: 20 },
   input: { flex: 1, fontSize: 15, color: Colors.textDark, paddingVertical: 13 },
   atIcon: { fontSize: 20, fontWeight: '700', color: Colors.primary },
 

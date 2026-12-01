@@ -123,4 +123,11 @@ test('Buy Now creates one backend order and passes native Razorpay checkout rath
   await buy().props.onPress();
   assert.equal(orders, 1);
   assert.equal(navigations.at(-1)[1].pendingPayment, pending);
+  pending = null;
+  let expired = 0;
+  mocks['../context/AuthContext'].useAuth = () => ({ user: { _id: 'fixture-user' }, handleUnauthorized: async error => { assert.equal(error.response.status, 401); expired++; return true; } });
+  mocks['../services/api'].createPaymentOrder = async () => { throw { response: { status: 401 } }; };
+  await buy().props.onPress();
+  assert.equal(expired, 1);
+  assert.equal(alerts.length, 0);
 });
