@@ -69,8 +69,11 @@ checkout showing INR 3,539 and the Google Pay option. Checkout was cancelled
 with Yes, exit, and returned to the app's retry/status screen. The Pay button
 was not pressed; no charge, paid receipt verification or membership activation
 was tested. The old Play-installed app was not replaced or uninstalled; its
-app-signing certificate differs from the local upload certificate. Re-login
-in the original app is being checked separately in the device report under
+app-signing certificate differs from the local upload certificate. After the user re-logged into the original app, its legacy generic popup was
+reproduced again. The original order exception remains hidden; the earlier
+profile 401 is confirmed but is not proof that every popup has that cause. The
+user then logged into QA with the same affected account: native checkout again
+opened for INR 3,539 and cancelled back to the app. Evidence is recorded under
 outputs/payment-diagnosis-2026-12-01/diagnosis.json.
 
 ## Limits requiring server or transaction verification
