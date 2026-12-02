@@ -30,6 +30,8 @@ private class PolicyVideoContainer(context: ThemedReactContext) : FrameLayout(co
   var source: String? = null
   var lifecycle: LifecycleEventListener? = null
   var displayAspectRatio = 0f
+  var videoWidth = 0
+  var videoHeight = 0
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
     if (displayAspectRatio <= 0f) { super.onLayout(changed, left, top, right, bottom); return }
     val child = getChildAt(0) ?: return
@@ -57,6 +59,8 @@ class PolicyBhandarVideoViewManager : SimpleViewManager<FrameLayout>() {
     )
     videoView.setOnPreparedListener { player ->
       player.isLooping = false
+      container.videoWidth = player.videoWidth
+      container.videoHeight = player.videoHeight
       player.setOnInfoListener { _, what, _ ->
         when (what) {
           MediaPlayer.MEDIA_INFO_BUFFERING_START -> sendEvent(container, "onVideoLoadStart")
@@ -155,6 +159,7 @@ class PolicyBhandarVideoViewManager : SimpleViewManager<FrameLayout>() {
     val context = container.context as? ThemedReactContext ?: return
     val event = Arguments.createMap().apply {
       putString("event", eventName)
+      (container as? PolicyVideoContainer)?.let { putInt("width", it.videoWidth); putInt("height", it.videoHeight) }
       if (what != 0) putInt("what", what)
       if (extra != 0) putInt("extra", extra)
     }

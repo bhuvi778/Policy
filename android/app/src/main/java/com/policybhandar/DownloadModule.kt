@@ -34,6 +34,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.effect.GlMatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.transformer.Composition
@@ -84,6 +85,13 @@ class DownloadModule(private val reactContext: ReactApplicationContext) :
     val watermarkText: String = "",
     val watermarkType: String = "digicard",
     val watermarkOrientation: String = "diagonal",
+    val watermarkX: Double = 0.5,
+    val watermarkY: Double = 0.5,
+    val watermarkSize: Double = 0.055,
+    val watermarkOpacity: Double = 0.18,
+    val watermarkColor: String = "",
+    val watermarkMode: String = "static",
+    val includeFooter: Boolean? = null,
     val fontColor: String = "",
     val includeWatermark: Boolean = false,
     val includeLogo: Boolean = false,
@@ -150,14 +158,14 @@ class DownloadModule(private val reactContext: ReactApplicationContext) :
         val scale = min(1.0, 1280.0 / max(dimensions.first, dimensions.second))
         val width = ((dimensions.first * scale).toInt() / 2 * 2).coerceAtLeast(2)
         val height = ((dimensions.second * scale).toInt() / 2 * 2).coerceAtLeast(2)
-        val footerHeight = ((width * 0.24f).toInt() / 2 * 2).coerceAtLeast(2)
+        val footerHeight = if (hasFooter(customization)) ((width * 0.24f).toInt() / 2 * 2).coerceAtLeast(2) else 0
         val totalHeight = height + footerHeight
         val bitmap = Bitmap.createBitmap(width, totalHeight, Bitmap.Config.ARGB_8888)
         overlay = bitmap
         val canvas = Canvas(bitmap)
-        drawTextWatermark(canvas, width, height, customization)
+        if (customization.watermarkMode != "ticker") drawTextWatermark(canvas, width, height, customization)
         if (customization.includeLogoOverlay) drawTemplateLogoOverlay(canvas, width, height, customization)
-        drawFooterBand(canvas, width, height, footerHeight.toFloat(), customization)
+        if (footerHeight > 0) drawFooterBand(canvas, width, height, footerHeight.toFloat(), customization)
         val file = newPreparedFile("mp4")
         outputFile = file
         val matrix = FloatArray(16).also {
@@ -210,8 +218,12 @@ class DownloadModule(private val reactContext: ReactApplicationContext) :
                 promise.reject("EXPORT_CANCELLED", "Reel preparation was cancelled. Please retry.")
               }
             }
+            val overlays = mutableListOf<TextureOverlay>(BitmapOverlay.createStaticBitmapOverlay(bitmap))
+            if (customization.includeWatermark && customization.watermarkMode == "ticker" && customization.watermarkText.isNotBlank()) {
+              overlays.add(PersonalWatermarkTicker(width, height, totalHeight, watermarkSpec(customization)))
+            }
             val edited = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source)))
-              .setEffects(Effects(emptyList(), listOf(framing, OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(bitmap))))))
+              .setEffects(Effects(emptyList(), listOf(framing, OverlayEffect(overlays))))
               .build()
             transformer.start(edited, file.path)
             monitor = object : Runnable {
@@ -436,6 +448,13 @@ class DownloadModule(private val reactContext: ReactApplicationContext) :
         .ifBlank { readString(options, "watermarkDirection") }
         .ifBlank { "diagonal" },
       fontColor = readString(options, "fontColor"),
+      watermarkX = readDouble(options, "watermarkX", 0.5),
+      watermarkY = readDouble(options, "watermarkY", 0.5),
+      watermarkSize = readDouble(options, "watermarkSize", 0.055),
+      watermarkOpacity = readDouble(options, "watermarkOpacity", 0.18),
+      watermarkColor = readString(options, "watermarkColor"),
+      watermarkMode = if (readString(options, "watermarkMode") == "ticker") "ticker" else "static",
+      includeFooter = if (options != null && options.hasKey("includeFooter") && !options.isNull("includeFooter")) readBoolean(options, "includeFooter") else null,
       includeWatermark = readBoolean(options, "includeWatermark") || readBoolean(options, "watermark") || readBoolean(options, "waterMark") || !legacyWatermarkText.isNullOrBlank(),
       includeLogo = readBoolean(options, "includeLogo") || readBoolean(options, "showLogo") || readBoolean(options, "yourLogo"),
       includeLogoOverlay = readBoolean(options, "includeLogoOverlay") || readBoolean(options, "logoOverlay") || readBoolean(options, "showLogoOverlay"),
@@ -639,9 +658,12 @@ class DownloadModule(private val reactContext: ReactApplicationContext) :
     reactContext.startActivity(chooser)
   }
 
+  private fun hasFooter(options: CustomizationOptions): Boolean = options.includeFooter
+    ?: (options.includeWatermark || options.includeLogo || options.includeSocialCaption || options.includeQrCode)
+
   private fun drawCustomizedImage(source: Bitmap, options: CustomizationOptions): Bitmap {
-    val hasFooter = options.includeWatermark || options.includeLogo || options.includeSocialCaption || options.includeQrCode
-    val cardHeight = if (hasFooter) (source.width * 0.24f).toInt().coerceAtLeast(2) else 0
+    val withFooter = hasFooter(options)
+    val cardHeight = if (withFooter) (source.width * 0.24f).toInt().coerceAtLeast(2) else 0
 
     val result = if (cardHeight > 0) {
       Bitmap.createBitmap(source.width, source.height + cardHeight, Bitmap.Config.ARGB_8888).also {
@@ -664,29 +686,20 @@ class DownloadModule(private val reactContext: ReactApplicationContext) :
       drawTemplateLogoOverlay(canvas, source.width, source.height, options)
     }
 
-    if (hasFooter) drawFooterBand(canvas, result.width, source.height, cardHeight.toFloat(), options)
+    if (withFooter) drawFooterBand(canvas, result.width, source.height, cardHeight.toFloat(), options)
 
     return result
   }
 
   private fun drawTextWatermark(canvas: Canvas, width: Int, height: Int, options: CustomizationOptions) {
     if (!options.includeWatermark) return
-    val text = options.watermarkText.ifBlank { options.advisorName }.trim()
-    if (text.isBlank()) return
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = watermarkBaseColor(options.fontColor)
-      alpha = 46
-      textAlign = Paint.Align.CENTER
-      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      textSize = width * 0.055f
-    }
-    val available = width * 0.85f
-    if (paint.measureText(text) > available) paint.textSize *= available / paint.measureText(text)
-    canvas.save()
-    if (options.watermarkOrientation == "diagonal") canvas.rotate(-25f, width / 2f, height / 2f)
-    canvas.drawText(text, width / 2f, height / 2f - (paint.ascent() + paint.descent()) / 2f, paint)
-    canvas.restore()
+    PersonalWatermarkPainter.draw(canvas, width, height, watermarkSpec(options))
   }
+
+  private fun watermarkSpec(options: CustomizationOptions) = PersonalWatermarkSpec(
+    options.watermarkText.ifBlank { options.advisorName }.trim().take(120), options.watermarkX, options.watermarkY,
+    options.watermarkSize, options.watermarkOpacity, options.watermarkColor.ifBlank { options.fontColor }, options.watermarkOrientation == "diagonal"
+  )
 
   private fun drawTemplateLogoOverlay(canvas: Canvas, width: Int, imageHeight: Int, options: CustomizationOptions) {
     val rawLogoUrl = options.logoOverlayUrl.ifBlank { options.logoUrl }

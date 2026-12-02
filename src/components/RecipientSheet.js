@@ -22,11 +22,15 @@ import { useAuth } from '../context/AuthContext';
 import DownloadActionSheet from './DownloadActionSheet';
 import ProfileFooterPreview from './ProfileFooterPreview';
 import FastImage from './FastImage';
+import NativeVideoPlayer from './NativeVideoPlayer';
+import PersonalWatermarkControls from './PersonalWatermarkControls';
+import PersonalWatermarkPreview from './PersonalWatermarkPreview';
+import { defaultPersonalWatermark, personalWatermarkPayload } from '../utils/personalWatermark';
 import { getAdvisorDisplayName, pickFirst } from '../services/appData';
 import { prepareTemplateShareUrl, shareFileToSocialApp, downloadPreparedFileToDevice } from '../services/downloads';
 import { getBrandImageUrl, getProfileImageUrl, normalizeProfileAsset } from '../utils/profileAssets';
 import { Colors } from '../theme/colors';
-import { getDownloadSourceUrl, getTemplateSettings } from '../utils/material';
+import { getDownloadSourceUrl, getMediaUrl, getTemplateSettings, isVideoUrl } from '../utils/material';
 import { getAppOverlayLogoUrl } from '../utils/templateBranding';
 
 const RECIPIENT_TYPES = ['Dear', 'Respected', 'Other', 'None'];
@@ -89,6 +93,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
   const [recipientName, setRecipientName] = useState('');
   const [yourLogo, setYourLogo] = useState(true);
   const [waterMark, setWaterMark] = useState(true);
+  const [personalWatermark, setPersonalWatermark] = useState(() => defaultPersonalWatermark(user));
   const [socialCaption, setSocialCaption] = useState(true);
   const [qrCode, setQrCode] = useState(false);
   const [dropOpen, setDropOpen] = useState(false);
@@ -111,6 +116,8 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
   const isLogoDraggingRef = useRef(false);
 
   const templateSettings = getTemplateSettings(item || {});
+  const videoUrl = getMediaUrl(item || {});
+  const video = isVideoUrl(videoUrl);
   const advisorName = getAdvisorDisplayName(user);
   const advisorDesignation = pickFirst(user.designation, user.role, 'Insurance Advisor');
   const defaultRecipientName = advisorName && advisorName !== 'Insurance Advisor' ? advisorName : '';
@@ -243,6 +250,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
   useEffect(() => {
     if (visible) {
       setYourLogo(true);
+      setPersonalWatermark(defaultPersonalWatermark(user));
       setRecipientName(defaultRecipientName);
       setFontColor('#111111');
       setOutputSize('backend');
@@ -256,6 +264,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
     setRecipientName(defaultRecipientName);
     setYourLogo(true);
     setWaterMark(true);
+    setPersonalWatermark(defaultPersonalWatermark(user));
     setSocialCaption(true);
     setQrCode(false);
     setDropOpen(false);
@@ -291,10 +300,11 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
       name: recipientName || advisorName,
       displayName: recipientName || advisorName,
       yourLogo: includeLogo,
-      waterMark,
-      watermark: waterMark,
-      includeWatermark: waterMark,
-      watermarkText: recipientName || advisorName,
+      waterMark: personalWatermark.enabled,
+      watermark: personalWatermark.enabled,
+      ...personalWatermarkPayload({ ...personalWatermark, mode: video ? personalWatermark.mode : 'static' }),
+      personalWatermarkVersion: 2,
+      includeFooter: waterMark,
       logoOverlay: yourLogo,
       includeLogoOverlay: yourLogo,
       logoOverlayX: logoPosition.x,
@@ -332,8 +342,8 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
         result: { ...result, item },
       });
       setActionVisible(false);
-    } catch (_) {
-      Alert.alert('Preview failed', 'Unable to prepare this template preview.');
+    } catch (error) {
+      Alert.alert('Preview failed', error?.message || 'Unable to prepare this template preview.');
     } finally {
       setDownloading(false);
       setActionLoading(false);
@@ -491,7 +501,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
           >
             <View style={styles.titleRow}>
               <View style={styles.titleCopy}>
-                <Text style={styles.title}>Template Download</Text>
+                <Text style={styles.title}>{video ? 'Edit Reel' : 'Edit Banner'}</Text>
                 <Text style={styles.subtitle} numberOfLines={1}>
                   {item?.title || 'Fill details and save to phone'}
                 </Text>
@@ -512,7 +522,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
                 style={[styles.previewMedia, { aspectRatio: previewAspect }]}
                 onLayout={(event) => setPreviewLayout(event.nativeEvent.layout)}
               >
-                {previewUrl ? (
+                {video ? <NativeVideoPlayer source={videoUrl} poster={previewUrl && !isVideoUrl(previewUrl) ? previewUrl : null} paused={!visible || actionLoading || !!preparedAction} style={styles.previewImage} onAspectRatio={ratio => setPreviewAspect(ratio)} /> : previewUrl ? (
                   <FastImage
                     source={typeof previewUrl === 'string' ? { uri: previewUrl } : previewUrl}
                     style={styles.previewImage}
@@ -529,9 +539,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
                     <Text style={styles.previewEmptyText}>Template preview</Text>
                   </View>
                 )}
-                {waterMark ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
-                  <Text style={{ color: fontColor, opacity: 0.18, fontSize: Math.max(14, previewLayout.width * 0.055), fontWeight: 'bold', transform: [{ rotate: '-25deg' }] }}>{recipientName || advisorName}</Text>
-                </View> : null}
+                <PersonalWatermarkPreview value={personalWatermark} width={previewLayout.width} height={previewLayout.height} video={video} visible={visible && !preparedAction && !actionLoading} />
                 {yourLogo ? (
                   <PanGestureHandler
                     minDist={1}
@@ -625,7 +633,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
 
             <View style={styles.optRow}>
               <CheckOption label="App Logo" checked={yourLogo} onToggle={() => setYourLogo(!yourLogo)} />
-              <CheckOption label="Watermark & Footer" checked={waterMark} onToggle={() => setWaterMark(!waterMark)} />
+              <CheckOption label="Profile Footer" checked={waterMark} onToggle={() => setWaterMark(!waterMark)} />
               <TouchableOpacity
                 style={styles.optItem}
                 onPress={() => setColorsOpen(!colorsOpen)}
@@ -657,6 +665,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
               </View>
             ) : null}
 
+            <PersonalWatermarkControls value={personalWatermark} onChange={setPersonalWatermark} video={video} />
             <View style={styles.optRow}>
               <CheckOption
                 label="Social Caption"
@@ -781,7 +790,7 @@ const RecipientSheet = ({ visible, onClose, onSubmit, onDownload, item }) => {
               </View>
 
               <View style={styles.generatedPreviewBox}>
-                {preparedPreviewUrl ? (
+                {preparedPreviewUrl && isVideoUrl(preparedPreviewUrl) ? <NativeVideoPlayer source={preparedPreviewUrl} style={styles.generatedPreviewImage} displayAspectRatio={Number(preparedAction?.result?.width) / Number(preparedAction?.result?.height) || 0} /> : preparedPreviewUrl ? (
                   <FastImage source={{ uri: preparedPreviewUrl }} style={styles.generatedPreviewImage} resizeMode="contain" priority="high" />
                 ) : (
                   <View style={styles.previewEmpty}>

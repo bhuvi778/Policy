@@ -12,6 +12,7 @@ import {
 import { assertCanDownload, recordDownload } from './downloadQuota';
 import { getBrandImageUrl, getProfileImageUrl, normalizeProfileAsset } from '../utils/profileAssets';
 import { getAdvisorDisplayName } from '../utils/profileIdentity';
+import { defaultPersonalWatermark, personalWatermarkPayload } from '../utils/personalWatermark';
 
 const { PolicyBhandarDownloader } = NativeModules;
 
@@ -99,7 +100,7 @@ const readBoolean = (...values) => {
 };
 
 const wantsWatermark = (details = {}) =>
-  readBoolean(details.waterMark, details.includeWatermark, details.watermark, details.showWatermark);
+  readBoolean(details.includeWatermark, details.waterMark, details.watermark, details.showWatermark);
 
 const readUrl = (value) => {
   if (!value) return '';
@@ -342,6 +343,10 @@ const toBackendPayload = (details = {}, item = {}) => {
       userDetails.advisorMobile ||
       'POLICYBHANDAR',
   );
+  const personal = personalWatermarkPayload({ enabled: includeWatermark, text: watermarkText,
+    x: details.watermarkX, y: details.watermarkY, size: details.watermarkSize,
+    opacity: details.watermarkOpacity, color: details.watermarkColor || fontColor,
+    mode: details.watermarkMode, orientation: watermarkOrientation });
   const outgoingLogoUrl = includeLogo ? userDetails.logoUrl : '';
   const overlayLogoUrl = includeLogoOverlay
     ? pickFirstUrl(details.logoOverlayUrl, details.overlayLogoUrl, details.logoUrl, userDetails.logoUrl)
@@ -351,6 +356,7 @@ const toBackendPayload = (details = {}, item = {}) => {
 
   return {
     materialId: getMaterialId(item),
+    customizationVersion: details.personalWatermarkVersion === 2 ? 2 : undefined,
     recipientType,
     recipientName,
     name: recipientName,
@@ -358,6 +364,8 @@ const toBackendPayload = (details = {}, item = {}) => {
     displayName: recipientName,
     text: recipientName || userDetails.advisorName,
     watermarkText: includeWatermark ? watermarkText : '',
+    ...personal,
+    includeFooter: details.includeFooter === undefined ? includeWatermark : details.includeFooter === true,
     fontColor,
     textColor: fontColor,
     watermarkOrientation,
@@ -440,6 +448,11 @@ const toDirectDownloadParams = (sourceUrl, materialId, payload) => ({
   recipientName: payload.recipientName,
   name: payload.name,
   watermarkText: payload.watermarkText,
+  customizationVersion: payload.customizationVersion,
+  watermarkX: payload.watermarkX, watermarkY: payload.watermarkY,
+  watermarkSize: payload.watermarkSize, watermarkOpacity: payload.watermarkOpacity,
+  watermarkColor: payload.watermarkColor, watermarkMode: payload.watermarkMode,
+  includeFooter: payload.includeFooter,
   fontColor: payload.fontColor,
   watermarkOrientation: payload.watermarkOrientation,
   watermarkType: payload.watermarkType,
@@ -487,10 +500,19 @@ const resolveBackendDownloadUrl = async (item, details, options = {}) => {
 
   const materialId = getMaterialId(item);
   const payload = toBackendPayload(details, item);
+  const requiresPersonalWatermark = details.personalWatermarkVersion === 2;
+  const verifyRenderer = response => {
+    if (requiresPersonalWatermark && response?.data?.customizationVersion !== 2 && response?.customizationVersion !== 2) {
+      const error = new Error('The online renderer has not been updated for these watermark settings. On Android, use Download or Share to create the personalized file on your phone.');
+      error.code = 'WATERMARK_RENDERER_UNAVAILABLE';
+      throw error;
+    }
+  };
   if (!materialId) return '';
 
   try {
     const rendered = await downloadMaterial(materialId, payload);
+    verifyRenderer(rendered.data);
     const renderedUrl = extractUrl(rendered.data);
     const normalized = normalizeDownloadUrl(renderedUrl);
     if (normalized) return normalized;
@@ -498,17 +520,20 @@ const resolveBackendDownloadUrl = async (item, details, options = {}) => {
     const jobUrl = await pollDownloadJobUrl(extractJobId(rendered.data), options.pollAttempts || 6);
     if (jobUrl) return jobUrl;
   } catch (error) {
+    if (error?.code === 'WATERMARK_RENDERER_UNAVAILABLE') throw error;
     console.log('Material render download unavailable:', error?.message || error);
   }
 
   if (sourceUrl) {
     try {
       const direct = await getDirectDownload(toDirectDownloadParams(sourceUrl, materialId, payload));
+      verifyRenderer(direct.data);
 
       const directUrl = extractUrl(direct.data);
       const normalized = normalizeDownloadUrl(directUrl);
       if (normalized) return normalized;
     } catch (error) {
+      if (error?.code === 'WATERMARK_RENDERER_UNAVAILABLE') throw error;
       console.log('Download-direct by file unavailable:', error?.message || error);
     }
   }
@@ -526,7 +551,7 @@ const getMediaWatermarkDetails = (user = {}, options = {}) => {
     recipientName: userDetails.advisorName,
     name: userDetails.advisorName,
     displayName: userDetails.advisorName,
-    watermarkText: userDetails.advisorName,
+    ...personalWatermarkPayload(defaultPersonalWatermark(user)),
     watermarkType: cleanText(options.watermarkType || options.downloadMode || 'digicard') || 'digicard',
     fontColor: '#111111',
     waterMark: true,
@@ -572,8 +597,13 @@ const getLocalComposerOptions = (details = {}, item = {}) => {
   const payload = toBackendPayload(details, item);
   return {
     recipientType: payload.recipientType,
+    customizationVersion: payload.customizationVersion,
     recipientName: payload.recipientName,
     watermarkText: payload.watermarkText,
+    watermarkX: payload.watermarkX, watermarkY: payload.watermarkY,
+    watermarkSize: payload.watermarkSize, watermarkOpacity: payload.watermarkOpacity,
+    watermarkColor: payload.watermarkColor, watermarkMode: payload.watermarkMode,
+    includeFooter: payload.includeFooter,
     watermarkType: payload.watermarkType,
     fontColor: payload.fontColor,
     watermarkOrientation: payload.watermarkOrientation,
@@ -689,7 +719,7 @@ export const shareFileToWhatsApp = async (file = {}, message = '', whatsappOnly 
   const filename = file.filename || getDownloadFilename(file.item || {}, url);
   const mimeType = file.mimeType || getMimeType(filename || url);
 
-  if (Platform.OS === 'android' && PolicyBhandarDownloader?.shareFile) {
+  if (PolicyBhandarDownloader?.shareFile) {
     if (file.user) await assertCanDownload(file.user);
     const result = await PolicyBhandarDownloader.shareFile(url, filename, mimeType, message, whatsappOnly);
     if (file.user) await recordDownload(file.user);
@@ -742,7 +772,7 @@ export const downloadPreparedFileToDevice = async (file = {}, item = {}, user = 
   const mimeType = file.mimeType || getMimeType(filename || url);
   let result;
 
-  if (Platform.OS === 'android' && PolicyBhandarDownloader?.download) {
+  if (PolicyBhandarDownloader?.download) {
     result = await PolicyBhandarDownloader.download(url, filename, mimeType);
     await recordDownload(user);
     return result;

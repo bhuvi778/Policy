@@ -2,6 +2,7 @@ import Storage from './storage';
 import { getProfile } from './api';
 import { getSubscriptionInfo, MEMBERSHIP_KEYS } from '../utils/subscriptionInfo';
 import { extractUserData } from '../utils/extractUserData';
+import { getTrialInfo } from '../utils/trialInfo';
 import { IS_PLAY_STORE_BUILD } from '../utils/distribution';
 
 const USAGE_KEY = '@policybhandar_download_usage_v1';
@@ -55,6 +56,12 @@ export const hasActivePlan = (user = {}) => getSubscriptionInfo(user).active;
 
 export const getDownloadAllowance = (user = {}) => {
   const plan = getPlan(user);
+  if (getSubscriptionInfo(user).isTrial) {
+    const trial = getTrialInfo(user);
+    return trial.dailyDownloadLimit > 0
+      ? { mode: 'daily', limit: trial.dailyDownloadLimit, label: `${trial.dailyDownloadLimit} trial downloads per day` }
+      : { mode: 'locked', limit: 0, label: 'Refresh your trial access' };
+  }
   if (hasActivePlan(user) && isAllFreePlan(user)) {
     return {
       mode: 'unlimited',

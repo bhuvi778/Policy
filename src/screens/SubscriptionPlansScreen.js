@@ -686,6 +686,9 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
           />
         }
       >
+        {route?.params?.trialExpired || subscription.trialExpired ? <View style={styles.checkoutSummary}><Text style={styles.checkoutMeta}>Your free trial has ended. Choose a plan to continue premium downloads. Free app features remain available.</Text></View> : null}
+        {route?.params?.registrationTrialUnconfirmed && !subscription.active ? <View style={styles.checkoutSummary}><Text style={styles.checkoutMeta}>Your account is ready. Free-trial activation has not been confirmed by the server. Refresh membership status before choosing a paid plan.</Text></View> : null}
+        {subscription.isTrial ? <View style={styles.checkoutSummary}><Text style={styles.checkoutMeta}>Free trial: {subscription.daysRemaining} day(s) remaining. Ends {new Date(subscription.validTill).toLocaleDateString()}.</Text></View> : null}
         {pendingPayment ? <View style={styles.checkoutSummary}>
           <Text style={styles.checkoutMeta}>Payment confirmation pending. Check status before paying again.</Text>
           <TouchableOpacity style={styles.checkoutSecondary} onPress={() => resumePayment(pendingPayment)}>
@@ -918,21 +921,7 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
               <Text style={styles.checkoutPlan}>{formatPrice(estimatedTotal)}</Text>
             </View>
 
-            <TouchableOpacity
-              style={[styles.checkoutPrimary, processing && { opacity: 0.72 }]}
-              onPress={() => handlePaymentCheckout('trial')}
-              disabled={processing}
-              activeOpacity={0.86}
-            >
-              {processing ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <>
-                  <MaterialIcons name="autorenew" size={20} color="#fff" />
-                  <Text style={styles.checkoutPrimaryText}>Start 15 Days Free Trial</Text>
-                </>
-              )}
-            </TouchableOpacity>
+            <Text style={styles.categoryHint}>Eligible new accounts receive their registration trial automatically, without a payment mandate. Buying a plan starts a paid purchase.</Text>
             <TouchableOpacity
               style={[styles.checkoutSecondary, processing && { opacity: 0.72 }]}
               onPress={() => handlePaymentCheckout('direct')}

@@ -18,6 +18,7 @@ import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import NativeVideoPlayer from '../components/NativeVideoPlayer';
 import DownloadActionSheet from '../components/DownloadActionSheet';
+import RecipientSheet from '../components/RecipientSheet';
 import ProfileFooterPreview from '../components/ProfileFooterPreview';
 import FastImage from '../components/FastImage';
 import { useAuth } from '../context/AuthContext';
@@ -46,6 +47,7 @@ const MediaViewerScreen = ({ route, navigation }) => {
   const [actionVisible, setActionVisible] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [preparedAction, setPreparedAction] = useState(null);
+  const [editorVisible, setEditorVisible] = useState(false);
 
   const mediaUrl = useMemo(() => getMediaUrl(item), [item]);
   const thumbnail = useMemo(() => getThumbnailSource(item), [item]);
@@ -63,6 +65,8 @@ const MediaViewerScreen = ({ route, navigation }) => {
     collectionTitle.includes('video') ||
     collectionTitle.includes('audio');
   const imageSource = thumbnail || (isImageUrl(mediaUrl) ? mediaUrl : null);
+  const canEdit = !!mediaUrl && !isDocument && !/\.(mp3|m4a|wav)(?:[?#]|$)/i.test(mediaUrl);
+  const editLabel = isVideoUrl(mediaUrl) ? 'Edit Reel' : 'Edit Banner';
   const footerUser = useMemo(() => ({
     ...user,
     logoUrl:
@@ -230,22 +234,23 @@ const MediaViewerScreen = ({ route, navigation }) => {
           </Text>
         </View>
         <View style={styles.headerActions}>
-          <TouchableOpacity onPress={() => setActionVisible(true)} style={styles.iconBtn} disabled={downloading}>
+          <TouchableOpacity onPress={() => canEdit ? setEditorVisible(true) : setActionVisible(true)} style={styles.iconBtn} disabled={downloading} accessibilityLabel={canEdit ? 'Edit and download media' : 'Download document'}>
             {downloading ? (
               <ActivityIndicator size="small" color={Colors.white} />
             ) : (
               <Ionicons name="download-outline" size={22} color={Colors.white} />
             )}
           </TouchableOpacity>
-          <TouchableOpacity onPress={openExternal} style={styles.iconBtn}>
-            <Ionicons name="open-outline" size={22} color={Colors.white} />
+          <TouchableOpacity onPress={() => canEdit ? setEditorVisible(true) : openExternal()} style={styles.iconBtn} accessibilityLabel={canEdit ? editLabel : 'Open document'} testID="media-edit-action">
+            <Ionicons name={canEdit ? 'create-outline' : 'open-outline'} size={22} color={Colors.white} />
+            {canEdit ? <Text style={{ color: '#fff', fontSize: 9 }}>{editLabel}</Text> : null}
           </TouchableOpacity>
         </View>
       </View>
 
       <View style={styles.playerWrap}>
         {shouldPlayVideo && isVideoUrl(mediaUrl) ? (
-          <NativeVideoPlayer source={mediaUrl} poster={thumbnail} paused={actionLoading || !!preparedAction} style={styles.player} />
+          <NativeVideoPlayer source={mediaUrl} poster={thumbnail} paused={editorVisible || actionLoading || !!preparedAction} style={styles.player} />
         ) : imageSource ? (
           <FastImage
             source={typeof imageSource === 'string' ? { uri: imageSource } : imageSource}
@@ -298,6 +303,7 @@ const MediaViewerScreen = ({ route, navigation }) => {
         ) : null}
       </ScrollView>
 
+      {canEdit ? <RecipientSheet visible={editorVisible} item={item} onClose={() => setEditorVisible(false)} /> : null}
       <DownloadActionSheet
         visible={actionVisible}
         title="Media options"

@@ -205,3 +205,24 @@ test('remote rendering can receive the exact bundled app logo while private prof
  await service.prepareTemplateShareUrl(banner,{user:advisor,yourLogo:true,waterMark:true,includeLogoOverlay:true,logoOverlayUrl:branding.getAppOverlayLogoUrl(true)},{remote:true});
  assert.equal(calls.server,1);
 });
+
+test('personal watermark controls and independent footer reach image/video native rendering and invalidate cache', async () => {
+  const { service, calls } = harness();
+  const options = { user: advisor, includeWatermark: true, watermarkText: 'Advisor 9000000000', watermarkX: 0.2, watermarkY: 0.3, watermarkSize: 0.08, watermarkOpacity: 0.4, watermarkColor: '#FFFFFF', watermarkMode: 'ticker', includeFooter: false };
+  await service.prepareTemplateShareUrl(reel, options);
+  const nativeOptions = calls.video[0][2];
+  for (const key of ['watermarkText', 'watermarkX', 'watermarkY', 'watermarkSize', 'watermarkOpacity', 'watermarkColor', 'watermarkMode', 'includeFooter']) assert.equal(nativeOptions[key], options[key], key);
+  await service.prepareTemplateShareUrl(reel, { ...options, watermarkOpacity: 0.25 });
+  assert.equal(calls.video.length, 2);
+});
+test('iOS saves and shares prepared files through the native module', async () => {
+  const { service, calls } = harness({ platform: 'ios' });
+  const file = { url: 'https://cdn.test/prepared.mp4', filename: 'prepared.mp4', mimeType: 'video/mp4' };
+  await service.downloadPreparedFileToDevice(file, reel, advisor);
+  await service.shareFileToWhatsApp(file, 'fixture');
+  assert.equal(calls.download.length, 1); assert.equal(calls.share.length, 1);
+});
+test('a legacy online renderer cannot silently ignore the new personal watermark settings', async () => {
+  const { service } = harness({ serverUrl: 'https://cdn.test/legacy-branded.jpg' });
+  await assert.rejects(service.prepareTemplateShareUrl(banner, { user: advisor, personalWatermarkVersion: 2, watermarkText: 'Advisor 9000000000' }, { remote: true }), /online renderer has not been updated/);
+});

@@ -31,6 +31,7 @@ import {
 import { getMaterialSubcategories } from '../services/api';
 import { getMediaUrl, isImageUrl, isVideoUrl } from '../utils/material';
 import { sectionsHaveContent } from '../utils/contentState';
+import useTrialExpiry from '../hooks/useTrialExpiry';
 const EMPTY_SECTIONS = createEmptySectionState();
 const HOME_BANNER_LIMIT = 5;
 const HOME_ROW_PREVIEW_LIMIT = 8;
@@ -250,6 +251,7 @@ const getPlanRoles = (user = {}) => {
 
 const HomeScreen = ({ navigation }) => {
   const { user: authUser, logout, refreshProfile } = useAuth();
+  useTrialExpiry(authUser, navigation);
   const authUserRef = useRef(authUser);
   authUserRef.current = authUser;
   const [drawerOpen, setDrawerOpen] = useState(false);

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
   StatusBar, ScrollView, Alert, KeyboardAvoidingView,
@@ -11,6 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   completeProfile,
   getMaterialCategories,
+  getProfile,
   loginUser,
   setAuthToken,
   setRegistrationPassword,
@@ -18,6 +19,8 @@ import {
 import { buildRegistrationTempPassword } from '../services/authPassword';
 import { saveRegistrationPassword } from '../services/localCredentials';
 import { getDefaultMaterialServiceTree } from '../services/materialServiceTree';
+import { extractUserData } from '../utils/extractUserData';
+import { getSubscriptionInfo } from '../utils/subscriptionInfo';
 
 const PROFILE_FALLBACKS = [
   { id: 'agent', name: 'Agent' },
@@ -150,7 +153,6 @@ const RegisterScreen = ({ navigation, route }) => {
   const [designation, setDesignation] = useState('');
   const [dob,         setDob]         = useState('');
   const [pinCode,     setPinCode]     = useState('');
-  const [licBranch,   setLicBranch]   = useState('');
   const [password,    setPassword]    = useState(signupPassword);
   const [confirmPassword, setConfirmPassword] = useState(signupPassword);
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -161,6 +163,7 @@ const RegisterScreen = ({ navigation, route }) => {
     getDefaultMaterialServiceTree().map((group) => group.category),
   ));
   const [profileLoading, setProfileLoading] = useState(false);
+  const submitting = useRef(false);
 
   useEffect(() => {
     let mounted = true;
@@ -186,6 +189,7 @@ const RegisterScreen = ({ navigation, route }) => {
   }, [signupPassword]);
 
   const handleSubmit = async () => {
+    if (submitting.current) return;
     const trimmedPassword = password.trim();
     const trimmedConfirmPassword = confirmPassword.trim();
 
@@ -193,8 +197,7 @@ const RegisterScreen = ({ navigation, route }) => {
     if (!designation)        { Alert.alert('Required', 'Please select a Profile Type.'); return; }
     if (!dob.trim())         { Alert.alert('Required', 'Please enter your Date of Birth.'); return; }
     if (!pinCode.trim())     { Alert.alert('Required', 'Please enter your Area Pin Code.'); return; }
-    if (pinCode.length < 6)  { Alert.alert('Invalid', 'Pin Code must be 6 digits.'); return; }
-    if (!licBranch.trim())   { Alert.alert('Required', 'Please enter your LIC Branch No.'); return; }
+    if (!/^\d{6}$/.test(pinCode)) { Alert.alert('Invalid', 'Pin Code must be 6 digits.'); return; }
     if (!trimmedPassword)    { Alert.alert('Required', 'Please enter a password.'); return; }
     if (trimmedPassword.length < 6) { Alert.alert('Invalid', 'Password must be at least 6 characters.'); return; }
     if (trimmedPassword !== trimmedConfirmPassword) {
@@ -202,6 +205,7 @@ const RegisterScreen = ({ navigation, route }) => {
       return;
     }
 
+    submitting.current = true;
     setLoading(true);
     try {
       // Set token for this request
@@ -220,7 +224,6 @@ const RegisterScreen = ({ navigation, route }) => {
         dob,
         email:       prefillEmail,
         pinCode,
-        licBranch,
         password: trimmedPassword,
         newPassword: trimmedPassword,
         confirmPassword: trimmedPassword,
@@ -234,7 +237,12 @@ const RegisterScreen = ({ navigation, route }) => {
         password: trimmedPassword,
       });
 
-      const backendUser = res.data?.user || {};
+      // Trial dates and access must come from the authenticated server profile,
+      // never from a locally calculated 15-day deadline.
+      let backendUser = extractUserData(res.data) || {};
+      if (!getSubscriptionInfo(backendUser).active) {
+        try { backendUser = extractUserData((await getProfile({ token: authToken, cache: false, timeout: 9000 })).data) || backendUser; } catch (_) {}
+      }
       const userData = {
         ...backendUser,
         name: name.trim(),
@@ -246,18 +254,18 @@ const RegisterScreen = ({ navigation, route }) => {
         profileCategoryId: selectedProfile?.id || '',
         dob,
         pinCode,
-        licBranch,
         password: trimmedPassword,
       };
       await saveRegistrationPassword(prefillMobile, trimmedPassword);
       await login(userData, authToken);
-      navigation.replace('Subscription', { fromRegistration: true });
+      navigation.replace(getSubscriptionInfo(userData).active ? 'Onboarding' : 'Subscription', { fromRegistration: true, registrationTrialUnconfirmed: !getSubscriptionInfo(userData).active });
     } catch (err) {
       Alert.alert(
         'Registration failed',
         getErrorMessage(err, 'Could not complete registration or set your login password. Please try again.'),
       );
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
@@ -325,9 +333,6 @@ const RegisterScreen = ({ navigation, route }) => {
 
           {/* Area Pin Code */}
           <FormField label="Area Pin Code *" value={pinCode} onChangeText={setPinCode} icon="location-on" keyboardType="number-pad" maxLength={6} />
-
-          {/* LIC Branch No */}
-          <FormField label="LIC Branch No *" value={licBranch} onChangeText={setLicBranch} icon="person-outline" keyboardType="number-pad" />
 
           {/* Submit */}
           <TouchableOpacity

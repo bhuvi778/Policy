@@ -26,6 +26,37 @@ import java.util.concurrent.TimeUnit
 class BrandingExportTest {
   private val context = BridgeReactContext(InstrumentationRegistry.getInstrumentation().targetContext)
 
+  @Test fun personalWatermarkRespectsPositionColorOpacityAndDisclaimerBand() {
+    fun draw(y: Double, opacity: Double): Bitmap {
+      val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+      PersonalWatermarkPainter.draw(android.graphics.Canvas(bitmap), 512, 512,
+        PersonalWatermarkSpec("ADVISOR 9000000000", y = y, opacity = opacity, color = "#FF0000", diagonal = false))
+      return bitmap
+    }
+    val high = draw(0.2, 0.6); val low = draw(0.7, 0.6); val faint = draw(0.2, 0.1)
+    var topPixels = 0; var movedPixels = 0; var strongerPixels = 0
+    for (y in 0 until 512) for (x in 0 until 512) {
+      val first = high.getPixel(x, y); val second = low.getPixel(x, y)
+      if (y < 150 && Color.green(first) < 240) topPixels++
+      if (y in 320..390 && Color.green(second) < 240) movedPixels++
+      if (Color.green(first) < Color.green(faint.getPixel(x, y))) strongerPixels++
+      if (y >= 410) assertEquals("Original disclaimer band must remain untouched", Color.WHITE, second)
+    }
+    assertTrue(topPixels > 30); assertTrue(movedPixels > 30); assertTrue(strongerPixels > 30)
+    high.recycle(); low.recycle(); faint.recycle()
+  }
+
+  @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+  @Test fun tickerUsesChangingTimestampAndReusesItsBitmap() {
+    val ticker = PersonalWatermarkTicker(512, 512, 512, PersonalWatermarkSpec("ADVISOR 9000000000"))
+    val first = ticker.getBitmap(0); val pixels = IntArray(first.width * first.height)
+    first.getPixels(pixels, 0, first.width, 0, 0, first.width, first.height)
+    val later = ticker.getBitmap(1_000_000); val moved = IntArray(later.width * later.height)
+    later.getPixels(moved, 0, later.width, 0, 0, later.width, later.height)
+    assertSame(first, later); assertFalse("Text must scroll with presentation time", pixels.contentEquals(moved))
+    assertTrue(moved.any { Color.alpha(it) > 0 }); ticker.release()
+  }
+
   @Test fun watermarkAndDraggedLogoAreBakedAtTheSelectedPosition() {
     val source = image("watermark-white", 512, 512, Color.WHITE)
     val logo = image("drag-red", 128, 128, Color.RED)

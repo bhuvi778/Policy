@@ -405,6 +405,11 @@ export const isDocumentItem = (item = {}, sectionTitle = '') => {
   const section = String(item.section || sectionTitle || '').toLowerCase();
   const mediaUrl = getMediaUrl(item);
 
+  // A mixed folder can contain brochures and editable images/reels together.
+  // Its title must not turn a real image/video file into a document preview.
+  if (isDocumentUrl(mediaUrl)) return true;
+  if (!/pdf|ppt|presentation|powerpoint|brochure/.test(type) && (isImageUrl(mediaUrl) || isVideoUrl(mediaUrl))) return false;
+
   return (
     isDocumentUrl(mediaUrl) ||
     type.includes('pdf') ||

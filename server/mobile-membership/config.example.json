@@ -1,0 +1,5 @@
+{
+  "trial": { "enabled": false, "eligibleAfter": "", "dailyDownloadLimit": 5 },
+  "seller": { "name": "", "email": "", "address": "" },
+  "approvedWhatsAppTemplate": ""
+}

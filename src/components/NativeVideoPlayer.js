@@ -9,7 +9,7 @@ const NativeVideoView =
     ? requireNativeComponent('PolicyBhandarVideoView')
     : null;
 
-const NativeVideoPlayer = ({ source, style, thumbnailMode = false, poster = null, posterResizeMode = 'contain', paused = false, displayAspectRatio = 0 }) => {
+const NativeVideoPlayer = ({ source, style, thumbnailMode = false, poster = null, posterResizeMode = 'contain', paused = false, displayAspectRatio = 0, onAspectRatio }) => {
   const focused = useIsFocused();
   const [loading, setLoading] = useState(!!source && !thumbnailMode);
   const [error, setError] = useState(false);
@@ -55,7 +55,11 @@ const NativeVideoPlayer = ({ source, style, thumbnailMode = false, poster = null
         onVideoLoadStart={() => {
           if (!thumbnailMode) setLoading(true);
         }}
-        onVideoReady={() => setLoading(false)}
+        onVideoReady={event => {
+          setLoading(false);
+          const { width, height } = event.nativeEvent || {};
+          if (width > 0 && height > 0) onAspectRatio?.(width / height);
+        }}
         onVideoError={() => {
           setError(true);
           setLoading(false);
