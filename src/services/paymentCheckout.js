@@ -32,6 +32,8 @@ export const buildRazorpayOptions = (checkout = {}) => {
   if (!checkout.key || !id.startsWith(trial ? 'sub_' : 'order_')) {
     throw new Error('The server did not provide a valid Razorpay checkout. Please retry.');
   }
+  // Use the native SDK's result handlers. Never forward callback_url/redirect
+  // values from backend records; those switch checkout to a web return flow.
   return {
     key: checkout.key,
     ...(trial ? { subscription_id: id } : { order_id: id, amount: data.amount }),

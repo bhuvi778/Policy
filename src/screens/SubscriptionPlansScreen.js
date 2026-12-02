@@ -632,6 +632,11 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
           url: details.url,
           fromRegistration,
           title: toTitleCase(selectedPlan?.name || 'Membership Payment'),
+          expectedMembership: {
+            planId: getPlanId(selectedPlan),
+            previousPlanId: String(user?.activePlan?._id || user?.activePlan?.id || user?.activePlan || ''),
+            previousValidTill: subscription.validTill || '',
+          },
         });
         return;
       }

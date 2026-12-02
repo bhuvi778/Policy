@@ -229,9 +229,9 @@ test('fresh revoked membership removes stale active-plan fields while keeping pe
   assert.equal(getSubscriptionInfo(merged).active, false);
 });
 
-function paymentHarness({ response, sdkError, verificationError, active = true, hosted = false, pendingPayment, profile, mode = 'direct', storageError = false, onUnauthorized } = {}) {
+function paymentHarness({ response, sdkError, verificationError, active = true, hosted = false, pendingPayment, profile, mode = 'direct', storageError = false, onUnauthorized, fromRegistration = true, refreshProfile: readProfile, onClearPending, verifyPayment, expectedMembership } = {}) {
   let index = 0;
-  const hooks = [], effects = [], alerts = [], verifiedBodies = [], resets = [], openedUrls = [], refreshes = [];
+  const hooks = [], effects = [], alerts = [], verifiedBodies = [], resets = [], openedUrls = [], refreshes = [], appStateListeners = [], sdkOptions = [];
   let opened = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
@@ -239,20 +239,20 @@ function paymentHarness({ response, sdkError, verificationError, active = true, 
     useRef(value) { const key = index++; return hooks[key] ||= { current: value }; },
     useEffect(fn) { index++; effects.push(fn); }, useCallback(fn) { index++; return fn; },
   };
-  const verify = async body => { verifiedBodies.push(body); if (verificationError) throw verificationError; };
+  const verify = async body => { verifiedBodies.push(body); if (verificationError) throw verificationError; if (verifyPayment) return verifyPayment(body); };
   const api = { verifyPaymentOrder: verify, verifyPaymentSubscription: verify };
   const service = { ...checkout, waitForMembership: (refresh, isActive, options) => checkout.waitForMembership(refresh, isActive, { ...options, attempts: 1, delayMs: 0 }) };
   const screen = loader({
     react: React,
-    'react-native': { View: 'View', Text: 'Text', TouchableOpacity: 'Button', StatusBar: 'StatusBar', ActivityIndicator: 'Spinner', StyleSheet: { create: x => x }, Alert: { alert: (...args) => alerts.push(args) }, AppState: { addEventListener: () => ({ remove() {} }) }, Linking: { canOpenURL: async () => false, openURL: async url => openedUrls.push(url) } },
+    'react-native': { View: 'View', Text: 'Text', TouchableOpacity: 'Button', StatusBar: 'StatusBar', ActivityIndicator: 'Spinner', StyleSheet: { create: x => x }, Alert: { alert: (...args) => alerts.push(args) }, AppState: { addEventListener: (_, fn) => { appStateListeners.push(fn); return { remove() { const i=appStateListeners.indexOf(fn); if(i>=0)appStateListeners.splice(i,1); } }; } }, Linking: { canOpenURL: async () => false, openURL: async url => openedUrls.push(url) } },
     'react-native-webview': { WebView: 'WebView' }, 'react-native-vector-icons/MaterialIcons': () => null,
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0 }) },
-    '../theme/colors': { Colors: {} }, '../context/AuthContext': { useAuth: () => ({ user: { _id: 'fixture-user' }, token: 'fixture-token', handleUnauthorized: onUnauthorized, refreshProfile: async options => { refreshes.push(options); return profile || { activePlan: active ? { _id: 'plan_fixture' } : null, planExpiryDate: active ? '2099-01-01' : null }; } }) },
-    '../services/paymentRecovery': { savePendingPayment: async () => { if (storageError) throw Error('Storage full'); }, clearPendingPayment: async () => {} },
+    '../theme/colors': { Colors: {} }, '../context/AuthContext': { useAuth: () => ({ user: { _id: 'fixture-user' }, token: 'fixture-token', handleUnauthorized: onUnauthorized, refreshProfile: async options => { refreshes.push(options); return readProfile ? readProfile(options) : profile || { activePlan: active ? { _id: 'plan_fixture' } : null, planExpiryDate: active ? '2099-01-01' : null }; } }) },
+    '../services/paymentRecovery': { savePendingPayment: async () => { if (storageError) throw Error('Storage full'); }, clearPendingPayment: async () => onClearPending?.() },
     '../services/appData': { getSubscriptionInfo }, '../services/api': api, '../services/paymentCheckout': service,
-    'react-native-razorpay': { __esModule: true, default: { open: async () => { opened++; if (sdkError) throw sdkError; return response; } } },
+    'react-native-razorpay': { __esModule: true, default: { open: async options => { opened++; sdkOptions.push(options); if (sdkError) throw sdkError; return response; } } },
   })('src/screens/PaymentWebViewScreen.js').default;
-  const props = { navigation: { reset: value => resets.push(value) }, route: { params: hosted ? { url: 'https://rzp.io/i/fixture' } : { fromRegistration: true, pendingPayment, checkout: { mode, key: 'rzp_test_fixture', data: { id: mode === 'trial' ? 'sub_fixture' : 'order_fixture' }, selectedCategories: ['motor'], planId: 'plan_fixture' } } } };
+  const props = { navigation: { reset: value => resets.push(value) }, route: { params: hosted ? { url: 'https://rzp.io/i/fixture', expectedMembership } : { fromRegistration, pendingPayment, checkout: { mode, key: 'rzp_test_fixture', data: { id: mode === 'trial' ? 'sub_fixture' : 'order_fixture' }, selectedCategories: ['motor'], planId: 'plan_fixture' } } } };
   function render() {
     index = 0;
     let tree = screen(props);
@@ -262,7 +262,7 @@ function paymentHarness({ response, sdkError, verificationError, active = true, 
   const tree = render();
   function find(node, type) { if (!node || typeof node !== 'object') return; if (node.type === type) return node; for (const child of (node.props?.children || []).flat(Infinity)) { const found = find(child, type); if (found) return found; } }
   const buttons = (node, result = []) => { if (!node || typeof node !== 'object') return result; if (node.type === 'Button') result.push(node); (node.props?.children || []).flat(Infinity).forEach(child => buttons(child, result)); return result; };
-  return { tree, render, effects, alerts, verifiedBodies, resets, openedUrls, refreshes, buttons: () => buttons(render()), opened: () => opened, web: () => find(tree, 'WebView') };
+  return { tree, render, effects, alerts, verifiedBodies, resets, openedUrls, refreshes, sdkOptions, appState: state => appStateListeners.slice().forEach(fn=>fn(state)), buttons: () => buttons(render()), opened: () => opened, web: () => find(tree, 'WebView') };
 }
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -275,8 +275,41 @@ test('native SDK success verifies on backend, refreshes membership, and returns 
   assert.deepEqual(h.verifiedBodies[0].selectedCategories, ['motor']);
   assert.ok(h.refreshes[0].force && h.refreshes[0].membershipOnly);
   assert.equal(h.alerts[0][0], 'Payment successful');
-  h.alerts[0][2][0].onPress();
+  assert.equal(h.sdkOptions[0].redirect, undefined);
+  assert.equal(h.sdkOptions[0].callback_url, undefined);
   assert.equal(h.resets[0].routes[0].name, 'Onboarding');
+  assert.equal(h.alerts[0][2][0].onPress, undefined);
+});
+
+test('existing customer returns to Home automatically after the SDK result and server verification', async () => {
+  let resolve;
+  const response = new Promise(r=>{resolve=r;});
+  const h=paymentHarness({fromRegistration:false,response});h.effects.forEach(effect=>effect());await settle();
+  h.appState('background');h.appState('active');await settle();assert.equal(h.verifiedBodies.length,0);assert.equal(h.resets.length,0);
+  resolve({razorpay_order_id:'order_fixture',razorpay_payment_id:'pay_fixture',razorpay_signature:'fixture-signature'});await settle();
+  assert.equal(h.resets.length,1);assert.equal(h.resets[0].routes[0].name,'Home');assert.equal(h.alerts.at(-1)[0],'Payment successful');
+  h.appState('active');await settle();assert.equal(h.verifiedBodies.length,1);assert.equal(h.resets.length,1);assert.equal(h.openedUrls.length,0);
+});
+
+test('foregrounding a verified payment awaiting activation rechecks membership without a second charge', async () => {
+  let activated=false;
+  const h=paymentHarness({fromRegistration:false,response:{razorpay_order_id:'order_fixture',razorpay_payment_id:'pay_fixture',razorpay_signature:'fixture-signature'},refreshProfile:async()=>({activePlan:activated?{_id:'plan_fixture'}:null,planExpiryDate:activated?'2099-01-01':null})});
+  h.effects.forEach(effect=>effect());await settle();assert.equal(h.resets.length,0);activated=true;h.appState('background');h.appState('active');await settle();
+  assert.equal(h.resets[0].routes[0].name,'Home');assert.equal(h.verifiedBodies.length,1);assert.equal(h.opened(),1);
+});
+
+test('automatic navigation waits for the backend to acknowledge payment verification', async () => {
+  let confirm;const pending=new Promise(r=>{confirm=r;});
+  const h=paymentHarness({fromRegistration:false,response:{razorpay_order_id:'order_fixture',razorpay_payment_id:'pay_fixture',razorpay_signature:'fixture-signature'},verifyPayment:()=>pending});
+  h.effects.forEach(effect=>effect());await settle();assert.equal(h.verifiedBodies.length,1);assert.equal(h.refreshes.length,0);assert.equal(h.resets.length,0);
+  confirm();await settle();assert.equal(h.resets[0].routes[0].name,'Home');
+});
+
+test('unmount while clearing a recovered receipt cannot navigate or show success over another screen', async () => {
+  let release;const clearing=new Promise(r=>{release=r;});
+  const h=paymentHarness({response:{razorpay_order_id:'order_fixture',razorpay_payment_id:'pay_fixture',razorpay_signature:'fixture-signature'},onClearPending:()=>clearing});
+  const cleanups=h.effects.map(effect=>effect());await settle();cleanups.forEach(cleanup=>cleanup?.());release();await settle();
+  assert.equal(h.resets.length,0);assert.equal(h.alerts.length,0);
 });
 
 test('a verified payment awaiting activation never shows a false active-plan success', async () => {
@@ -383,4 +416,12 @@ test('hosted checkout intercepts store and intent fallback URLs without opening 
   await settle();
   assert.equal(h.verifiedBodies.length, 0);
   assert.equal(h.resets.length, 0);
+});
+
+test('a hosted success URL cannot use an unrelated or unchanged plan as payment proof', async () => {
+  const profile={activePlan:{_id:'plan_fixture'},planExpiryDate:'2099-01-01'};
+  for(const expectedMembership of [undefined,{planId:'other'},{planId:'plan_fixture',previousPlanId:'plan_fixture',previousValidTill:'2099-01-01'}]){
+    const h=paymentHarness({hosted:true,profile,expectedMembership});h.web().props.onNavigationStateChange({url:'https://merchant.test/success?razorpay_payment_id=untrusted'});await settle();assert.equal(h.resets.length,0);assert.equal(h.alerts.length,0);assert.equal(h.verifiedBodies.length,0);
+  }
+  const h=paymentHarness({hosted:true,profile,expectedMembership:{planId:'plan_fixture',previousPlanId:'plan_fixture',previousValidTill:'2098-01-01'}});h.web().props.onNavigationStateChange({url:'https://merchant.test/success'});await settle();assert.equal(h.resets[0].routes[0].name,'Home');assert.equal(h.alerts[0][0],'Membership active');assert.equal(h.verifiedBodies.length,0);
 });

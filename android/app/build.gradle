@@ -104,8 +104,8 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode = (project.findProperty('POLICYBHANDAR_VERSION_CODE') ?: '50').toInteger()
-        versionName = (project.findProperty('POLICYBHANDAR_VERSION_NAME') ?: '1.0.49')
+        versionCode = (project.findProperty('POLICYBHANDAR_VERSION_CODE') ?: '52').toInteger()
+        versionName = (project.findProperty('POLICYBHANDAR_VERSION_NAME') ?: '1.0.51')
 
         buildConfigField "String", "POLICYBHANDAR_DISTRIBUTION", "\"${policyBhandarDistribution}\""
 

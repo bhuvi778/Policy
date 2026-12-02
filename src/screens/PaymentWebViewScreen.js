@@ -28,6 +28,7 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
   const [phase, setPhase] = useState('opening');
   const [message, setMessage] = useState('Opening secure Razorpay checkout...');
   const checkout = route?.params?.checkout || null;
+  const expectedMembership = checkout || route?.params?.expectedMembership || null;
   const url = route?.params?.url || '';
   const title = route?.params?.title || 'Payment';
   const fromRegistration = !!route?.params?.fromRegistration;
@@ -41,7 +42,7 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
   }, [fromRegistration, isCurrent, navigation]);
 
   const checkMembership = useCallback(async () => {
-    const confirmsAccess = profile => getSubscriptionInfo(profile).active && membershipMatchesCheckout(profile, checkout || {}, !!receipt.current && !verified.current);
+    const confirmsAccess = profile => !!expectedMembership?.planId && getSubscriptionInfo(profile).active && membershipMatchesCheckout(profile, expectedMembership, !verified.current);
     const fresh = await waitForMembership(refreshProfile, confirmsAccess, { isCurrent });
     if (!isCurrent()) return;
     const active = !!fresh && confirmsAccess(fresh);
@@ -49,10 +50,14 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
     if (active) {
       finished.current = true;
       if (checkout) await clearPendingPayment(user, checkout).catch(() => {});
+      if (!isCurrent()) return false;
       setPhase('active');
       setMessage('Your membership is active.');
+      // Navigate as soon as the authenticated server profile confirms access.
+      // Dismissing the confirmation must not be required to leave checkout.
+      returnToApp(true);
       Alert.alert(verified.current ? 'Payment successful' : 'Membership active', 'Your plan is active. You can continue in the app.', [
-        { text: 'Continue', onPress: () => returnToApp(true) },
+        { text: 'OK' },
       ]);
     } else {
       setPhase('pending');
@@ -61,7 +66,7 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
         : 'The server has not confirmed an active plan yet. If money was deducted, do not pay again; check status or contact support.');
     }
     return active;
-  }, [checkout, isCurrent, refreshProfile, returnToApp, user]);
+  }, [checkout, expectedMembership, isCurrent, refreshProfile, returnToApp, user]);
 
   const verifyReceipt = useCallback(async (response) => {
     if (!checkout || busy.current || finished.current || !isCurrent()) return;
@@ -143,7 +148,7 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
 
   useEffect(() => {
     const listener = AppState.addEventListener('change', state => {
-      if (state === 'active' && externalPayment.current) {
+      if (state === 'active' && (externalPayment.current || (receipt.current && verified.current))) {
         externalPayment.current = false;
         refreshStatus();
       }
