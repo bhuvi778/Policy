@@ -32,6 +32,7 @@ import { getMaterialSubcategories } from '../services/api';
 import { getMediaUrl, isImageUrl, isVideoUrl } from '../utils/material';
 import { sectionsHaveContent } from '../utils/contentState';
 import useTrialExpiry from '../hooks/useTrialExpiry';
+import { collectSectionMaterials, getContentFormat, inferMaterialScope } from '../utils/contentFilters';
 const EMPTY_SECTIONS = createEmptySectionState();
 const HOME_BANNER_LIMIT = 5;
 const HOME_ROW_PREVIEW_LIMIT = 8;
@@ -250,7 +251,7 @@ const getPlanRoles = (user = {}) => {
 };
 
 const HomeScreen = ({ navigation }) => {
-  const { user: authUser, logout, refreshProfile } = useAuth();
+  const { user: authUser, token, logout, refreshProfile } = useAuth();
   useTrialExpiry(authUser, navigation);
   const authUserRef = useRef(authUser);
   authUserRef.current = authUser;
@@ -609,8 +610,8 @@ const HomeScreen = ({ navigation }) => {
   }, [navigation]);
 
   const handleViewAll = useCallback((title, data, options = {}) => {
-    navigation.navigate('ViewAll', { title, data, ...options });
-  }, [navigation]);
+    navigation.navigate('ViewAll', { title, data, filterScope: inferMaterialScope(data), profileRole: effectiveHomeRole, ...options });
+  }, [navigation, effectiveHomeRole]);
 
   const handleMediaPress = useCallback((item, title) => {
     navigation.navigate('MediaViewer', { item, title });
@@ -643,15 +644,12 @@ const HomeScreen = ({ navigation }) => {
   }, [navigation]);
 
   const handleContentTypePress = useCallback((tile, availableTiles = []) => {
-    if (!tile?.data?.length) {
-      Alert.alert(tile?.title || 'Content', 'No content is available for this type right now.');
-      return;
-    }
     handleViewAll(tile.title, tile.data, {
       activeContentTypeId: tile.id,
       contentTypeTiles: availableTiles,
+      filterScope: { categoryId: homeScope?.categoryId || '', subcategoryId: homeScope?.subcategoryId || '' },
     });
-  }, [handleViewAll]);
+  }, [handleViewAll, homeScope?.categoryId, homeScope?.subcategoryId]);
 
   const handleDrawerNavigate = useCallback((id) => {
     if (id === 'rate' && Platform.OS !== 'android') return;
@@ -750,9 +748,10 @@ const HomeScreen = ({ navigation }) => {
     const pdfItems = uniqueItems(fileTypeItems.filter(isPdfContentItem));
     const presentationItems = uniqueItems(fileTypeItems.filter(isPresentationContentItem));
     const tiles = [
-      { id: 'recent', title: 'Recent', data: allTextItems.filter((item) => !isVideoContentItem(item)), active: true },
+      { id: 'recent', title: 'Recent', data: collectSectionMaterials(sections), active: true },
       { id: 'bannersImages', title: 'Banners (Images)', data: uniqueItems([...groupedBannerItems, ...imageItems, ...fallbackSliderBanners]) },
-      { id: 'reels', title: 'Reels & Videos', data: uniqueItems([...(sections.freeAiVideos || []), ...groupedItems.filter(isVideoContentItem)]) },
+      { id: 'reels', title: 'Reels & Videos', data: collectSectionMaterials(sections).filter(item => getContentFormat(item) === 'reels') },
+      { id: 'aiReels', title: 'AI Reels', data: collectSectionMaterials(sections).filter(item => getContentFormat(item) === 'aiReels') },
       { id: 'pdfs', title: 'PDFs & Brochures', data: pdfItems },
       { id: 'presentations', title: 'PPT Presentations', data: uniqueItems(presentationItems) },
     ];
@@ -1091,6 +1090,7 @@ const HomeScreen = ({ navigation }) => {
             <View style={styles.scopeBarCopy}><Text style={styles.scopeBarLabel}>Showing</Text><Text style={styles.scopeBarTitle} numberOfLines={1}>{homeScope?.label || roleTitle(effectiveHomeRole) + ' home'}</Text></View>
             <TouchableOpacity style={styles.scopeChangeBtn} onPress={openScopePicker} activeOpacity={0.82}><MaterialIcons name="tune" size={17} color={Colors.primary} /><Text style={styles.scopeChangeText}>Change</Text></TouchableOpacity>
           </View>}
+          <TouchableOpacity accessibilityLabel="Search and filter this section" style={[styles.scopeChangeBtn, { alignSelf: 'flex-start', marginHorizontal: 14, marginVertical: 8 }]} onPress={() => handleViewAll(homeScope?.label || 'Materials', collectSectionMaterials(sections), { filterScope: { categoryId: homeScope?.categoryId || '', subcategoryId: homeScope?.subcategoryId || '' }, openFilters: true })}><MaterialIcons name="tune" size={18} color={Colors.primary} /><Text style={styles.scopeChangeText}>Search &amp; Filters</Text></TouchableOpacity>
           {shouldShowEmptyState ? <View style={styles.emptyWrap}><Text style={styles.emptyText}>{error || 'No content is available in this section yet.'}</Text><TouchableOpacity onPress={() => loadContent({ silent: false, showAlert: true })}><Text style={{ color: Colors.primary, marginTop: 12 }}>Retry</Text></TouchableOpacity></View> : <>
             {visibleBanners.length ? <BannerCarousel banners={visibleBanners} /> : (!hasContentLoaded || loading ? <BannerSkeleton /> : null)}
             <FeatureCards onCardPress={handleFeatureCardPress} />

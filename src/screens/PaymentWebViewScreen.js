@@ -6,8 +6,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Colors } from '../theme/colors';
 import { useAuth } from '../context/AuthContext';
 import { getSubscriptionInfo } from '../services/appData';
-import { verifyPaymentOrder, verifyPaymentSubscription } from '../services/api';
-import { buildPaymentVerification, buildRazorpayOptions, isHttpsPaymentUrl, isStoreUrl, membershipMatchesCheckout, paymentReturnState, waitForMembership } from '../services/paymentCheckout';
+import { reconcilePayment, verifyPaymentOrder, verifyPaymentSubscription } from '../services/api';
+import { buildPaymentVerification, buildRazorpayOptions, isHttpsPaymentUrl, isStoreUrl, membershipMatchesCheckout, paymentReturnState, reconciliationConfirmsCheckout, recoverReceiptFromSdkError, waitForMembership } from '../services/paymentCheckout';
 import { savePendingPayment, clearPendingPayment } from '../services/paymentRecovery';
 
 const PaymentWebViewScreen = ({ navigation, route }) => {
@@ -19,10 +19,17 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
   const currentToken = useRef(token);
   currentToken.current = token;
   const busy = useRef(false);
+  const sdkBusy = useRef(false);
+  const queued = useRef(false);
+  const syncRef = useRef(null);
+  const pollTimer = useRef(null);
+  const sdkTimer = useRef(null);
+  const pollCount = useRef(0);
   const started = useRef(false);
   const finished = useRef(false);
   const receipt = useRef(route?.params?.pendingPayment?.receipt || null);
   const verified = useRef(!!route?.params?.pendingPayment?.verified);
+  const verificationAttempted = useRef(!!route?.params?.pendingPayment?.receipt);
   const externalPayment = useRef(false);
   const [loading, setLoading] = useState(true);
   const [phase, setPhase] = useState('opening');
@@ -34,11 +41,14 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
   const fromRegistration = !!route?.params?.fromRegistration;
   const isCurrent = useCallback(() => alive.current && session.current === currentToken.current, []);
 
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; clearTimeout(pollTimer.current); clearTimeout(sdkTimer.current); };
+  }, []);
 
   const returnToApp = useCallback((active) => {
     if (!isCurrent()) return;
-    navigation.reset({ index: 0, routes: [{ name: active ? (fromRegistration ? 'Onboarding' : 'Home') : 'Subscription' }] });
+    navigation.reset({ index: 0, routes: [{ name: fromRegistration ? (active ? 'Onboarding' : 'Subscription') : 'Home' }] });
   }, [fromRegistration, isCurrent, navigation]);
 
   const checkMembership = useCallback(async () => {
@@ -56,7 +66,7 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
       // Navigate as soon as the authenticated server profile confirms access.
       // Dismissing the confirmation must not be required to leave checkout.
       returnToApp(true);
-      Alert.alert(verified.current ? 'Payment successful' : 'Membership active', 'Your plan is active. You can continue in the app.', [
+      Alert.alert(verified.current ? (checkout?.mode === 'trial' ? 'Trial / Autopay confirmed' : 'Payment successful') : 'Membership active', 'Your plan is active. You can continue in the app.', [
         { text: 'OK' },
       ]);
     } else {
@@ -68,93 +78,116 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
     return active;
   }, [checkout, expectedMembership, isCurrent, refreshProfile, returnToApp, user]);
 
-  const verifyReceipt = useCallback(async (response) => {
-    if (!checkout || busy.current || finished.current || !isCurrent()) return;
+  const refreshStatus = useCallback(async (resetPolling = false) => {
+    if (finished.current || !isCurrent()) return;
+    if (resetPolling) pollCount.current = 0;
+    if (busy.current) { queued.current = true; return; }
+    clearTimeout(pollTimer.current);
     busy.current = true;
-    receipt.current = response;
-    setLoading(true);
-    setPhase('verifying');
-    setMessage('Verifying payment with the server...');
+    setLoading(true); setPhase('verifying');
+    setMessage('Checking your payment securely. Please do not pay again...');
     try {
-      const body = buildPaymentVerification(checkout, response);
-      await savePendingPayment(user, checkout, response).catch(() => {});
-      if (!isCurrent()) return;
-      if (checkout.mode === 'trial') await verifyPaymentSubscription(body);
-      else await verifyPaymentOrder(body);
-      if (!isCurrent()) return;
-      verified.current = true;
-      await savePendingPayment(user, checkout, response, true).catch(() => {});
-      await checkMembership();
-    } catch (error) {
-      if (isCurrent() && await handleUnauthorized?.(error)) return;
-      if (isCurrent()) {
-        setPhase('pending');
-        setLoading(false);
-        setMessage('Payment confirmation is pending. Do not pay again if money was deducted. Check status to retry verification.');
-        Alert.alert('Confirmation pending', error?.data?.error || error?.message || 'Unable to verify payment. Please check status or contact support.');
+      // A lost verification response may already have committed. Avoid replaying
+      // a legacy verify endpoint if a new matching entitlement is already present.
+      if (receipt.current && !verified.current && verificationAttempted.current && await checkMembership()) return;
+      if (!verified.current && receipt.current) {
+        try {
+          verificationAttempted.current = true;
+          const body = buildPaymentVerification(checkout, receipt.current);
+          const result = checkout.mode === 'trial' ? await verifyPaymentSubscription(body) : await verifyPaymentOrder(body);
+          if (!isCurrent()) return;
+          if (result?.data?.success !== true) throw new Error('Payment verification has not been acknowledged.');
+          verified.current = true;
+          await savePendingPayment(user, checkout, receipt.current, true).catch(() => {});
+        } catch (error) { if (isCurrent() && await handleUnauthorized?.(error)) return; }
       }
-    } finally { busy.current = false; }
+      if (!verified.current && checkout) {
+        try {
+          const result = await reconcilePayment(checkout);
+          if (!isCurrent()) return;
+          if (reconciliationConfirmsCheckout(result, checkout)) {
+            verified.current = true;
+            await savePendingPayment(user, checkout, receipt.current, true).catch(() => {});
+          }
+        } catch (error) { if (isCurrent() && await handleUnauthorized?.(error)) return; }
+      }
+      if (isCurrent()) await checkMembership();
+    } catch (_) {
+      if (isCurrent()) { setPhase('pending'); setMessage('Payment confirmation is pending. Do not pay again if money was deducted. Check status shortly.'); }
+    } finally {
+      busy.current = false;
+      if (isCurrent() && !finished.current) {
+        setLoading(false);
+        const delays = [2000, 4000, 8000, 15000];
+        if (queued.current || pollCount.current < delays.length) {
+          const delay = queued.current ? 0 : delays[pollCount.current++]; queued.current = false;
+          pollTimer.current = setTimeout(() => syncRef.current?.(), delay);
+        }
+      }
+    }
   }, [checkMembership, checkout, handleUnauthorized, isCurrent, user]);
+  syncRef.current = refreshStatus;
+
+  const verifyReceipt = useCallback(async response => {
+    if (!checkout || finished.current || !isCurrent()) return;
+    receipt.current = response;
+    await savePendingPayment(user, checkout, response).catch(() => {});
+    if (isCurrent()) await refreshStatus();
+  }, [checkout, isCurrent, refreshStatus, user]);
 
   const openNativeCheckout = useCallback(async () => {
-    if (busy.current || !checkout || !isCurrent() || receipt.current) return;
+    if (sdkBusy.current || busy.current || finished.current || !checkout || !isCurrent() || receipt.current) return;
     setPhase('opening');
     setLoading(true);
     setMessage('Opening secure Razorpay checkout...');
-    busy.current = true;
+    sdkBusy.current = true;
+    let persisted = false;
     try {
+      await savePendingPayment(user, checkout);
+      persisted = true;
+      if (!isCurrent()) return;
       // Load the official SDK only for an order/subscription created by our backend.
       const RazorpayCheckout = require('react-native-razorpay').default;
+      // A missing native callback must not leave the screen permanently busy.
+      sdkTimer.current = setTimeout(() => { if (isCurrent() && !finished.current) syncRef.current?.(); }, 45000);
       const response = await RazorpayCheckout.open(buildRazorpayOptions(checkout));
-      busy.current = false;
+      sdkBusy.current = false;
+      clearTimeout(sdkTimer.current);
       if (isCurrent()) await verifyReceipt(response);
     } catch (error) {
-      busy.current = false;
-      if (!isCurrent()) return;
-      setLoading(false);
-      setPhase('cancelled');
-      setMessage('Checkout did not complete. If money was deducted, check status before trying again.');
-      if (Number(error?.code) !== 0) Alert.alert('Payment not completed', error?.description || error?.message || 'Please retry Razorpay checkout or check your membership status.');
+      sdkBusy.current = false; clearTimeout(sdkTimer.current);
+      if (!isCurrent() || finished.current) return;
+      if (!persisted) {
+        setLoading(false); setPhase('blocked');
+        setMessage('Checkout could not start because its recovery details could not be saved. Free device storage and try again. No new payment was started.');
+        return;
+      }
+      // Cancellation/error from the UI is not evidence of a failed bank debit.
+      // Keep the same reference and ask the authenticated server before retrying.
+      const recovered = recoverReceiptFromSdkError(checkout, error);
+      if (recovered) await verifyReceipt(recovered);
+      else await refreshStatus();
+    } finally {
+      sdkBusy.current = false;
     }
-  }, [checkout, isCurrent, verifyReceipt]);
-
-  const refreshStatus = useCallback(async () => {
-    if (busy.current || finished.current || !isCurrent()) return;
-    if (receipt.current && !verified.current) {
-      busy.current = true;
-      setLoading(true);
-      try {
-        // Check whether the previous verify already committed before retrying the POST.
-        if (await checkMembership()) return;
-      } finally { busy.current = false; }
-      await verifyReceipt(receipt.current);
-      if (verified.current || finished.current || !isCurrent()) return;
-      // The previous verification may have committed even if its response was lost.
-    }
-    busy.current = true;
-    setLoading(true);
-    setPhase('verifying');
-    setMessage('Checking your membership status...');
-    try { await checkMembership(); }
-    finally { busy.current = false; }
-  }, [checkMembership, isCurrent, verifyReceipt]);
+  }, [checkout, isCurrent, refreshStatus, user, verifyReceipt]);
 
   useEffect(() => {
     if (!checkout || started.current) return;
     started.current = true;
-    if (receipt.current) refreshStatus();
+    if (route?.params?.pendingPayment) refreshStatus();
     else openNativeCheckout();
   }, [checkout, openNativeCheckout, refreshStatus]);
 
   useEffect(() => {
     const listener = AppState.addEventListener('change', state => {
-      if (state === 'active' && (externalPayment.current || (receipt.current && verified.current))) {
+      if (state === 'active' && (checkout || externalPayment.current)) {
         externalPayment.current = false;
         refreshStatus();
       }
     });
     return () => listener.remove();
-  }, [refreshStatus]);
+  }, [checkout, refreshStatus]);
 
   const handleRequest = useCallback((request) => {
     const next = request?.url || '';
@@ -208,7 +241,7 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
       <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
         <TouchableOpacity style={styles.iconBtn} onPress={closePayment}><MaterialIcons name="close" size={24} color="#fff" /></TouchableOpacity>
         <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
-        <TouchableOpacity style={styles.iconBtn} onPress={refreshStatus}><MaterialIcons name="refresh" size={22} color="#fff" /></TouchableOpacity>
+        <TouchableOpacity style={styles.iconBtn} onPress={() => refreshStatus(true)}><MaterialIcons name="refresh" size={22} color="#fff" /></TouchableOpacity>
       </View>
       {hosted ? <WebView
         ref={webRef} source={{ uri: url }} style={styles.webview} originWhitelist={['*']}
@@ -224,8 +257,8 @@ const PaymentWebViewScreen = ({ navigation, route }) => {
       {checkout || !hosted ? <View style={styles.emptyRoot}>
         {loading ? <ActivityIndicator color={Colors.primary} /> : null}
         <Text style={styles.emptyTitle}>{checkout ? message : 'Secure payment link unavailable. Return to plans and retry.'}</Text>
-        <TouchableOpacity style={styles.emptyBtn} disabled={loading} onPress={refreshStatus}><Text style={styles.emptyBtnText}>Check payment status</Text></TouchableOpacity>
-        {checkout && phase === 'cancelled' && !receipt.current ? <TouchableOpacity style={styles.emptyBtn} onPress={openNativeCheckout}><Text style={styles.emptyBtnText}>Retry Razorpay checkout</Text></TouchableOpacity> : null}
+        <TouchableOpacity style={styles.emptyBtn} disabled={loading} onPress={() => refreshStatus(true)}><Text style={styles.emptyBtnText}>Check payment status</Text></TouchableOpacity>
+        {checkout && ['pending', 'blocked'].includes(phase) && !receipt.current && !sdkBusy.current ? <TouchableOpacity style={styles.emptyBtn} disabled={loading} onPress={openNativeCheckout}><Text style={styles.emptyBtnText}>Resume this checkout</Text></TouchableOpacity> : null}
       </View> : <View style={styles.loader}>
         {loading ? <ActivityIndicator color={Colors.primary} /> : null}
         <Text style={[styles.loaderText, { flex: 1 }]}>{message}</Text>

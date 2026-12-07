@@ -5,6 +5,9 @@ module.exports = (schema, mongoose) => schema.add({
   licBranch: { type: String, default: '' },
   lastPaidMembershipAt: Date,
   downloadUsageDate: String,
+  autopayTrialUsedAt: Date,
+  autopaySetupLocked: { type: Boolean, default: false },
+  autopaySubscriptionId: String,
   membershipWhatsAppConsent: { type: Boolean, default: false },
   membershipWhatsAppConsentAt: Date,
   trial: { type: new mongoose.Schema({

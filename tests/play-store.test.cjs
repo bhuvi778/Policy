@@ -98,7 +98,8 @@ test('upgrade prompt remains visible with an actionable Upgrade button in a Play
 });
 
 test('Buy Now creates one backend order and passes native Razorpay checkout rather than any store link', async () => {
-  let index = 0, states = [], pending = null, orders = 0;
+  let index = 0, states = [], pending = null, orders = 0, subscriptions = 0;
+  const saved = [];
   const navigations = [], alerts = [];
   const mocks = cardMocks(true);
   mocks.react = { ...mocks.react, useRef: value => ({ current: value }), useMemo: fn => fn(), useCallback: fn => fn,
@@ -108,8 +109,8 @@ test('Buy Now creates one backend order and passes native Razorpay checkout rath
   mocks['../services/appData'] = { BRAND: {}, getSubscriptionInfo: () => ({ active: false }) };
   mocks['../context/AuthContext'] = { useAuth: () => ({ user: { _id: 'fixture-user' } }) };
   mocks['../services/contentMapper'] = { getUserProfileRole: () => '', normalizeProfileRole: () => '' };
-  mocks['../services/paymentRecovery'] = { paymentOwner: user => user._id, readPendingPayment: async () => pending };
-  mocks['../services/api'] = { createPaymentOrder: async () => { orders++; return { data: { success: true, key: 'fixture', data: { id: 'order_fixture', amount: 11800, currency: 'INR' }, url: 'https://play.google.com/store/apps' } }; } };
+  mocks['../services/paymentRecovery'] = { paymentOwner: user => user._id, readPendingPayment: async () => pending, readSavedPayments: async()=>pending?[pending]:[], savePendingPayment: async (...args) => saved.push(args), deferUnpaidCheckout:async()=>{pending=null;} };
+  mocks['../services/api'] = { createPaymentOrder: async () => { orders++; return { data: { success: true, key: 'fixture', data: { id: 'order_fixture', amount: 11800, currency: 'INR' }, url: 'https://play.google.com/store/apps' } }; }, createPaymentSubscription: async()=>{subscriptions++;return {data:{success:true,key:'fixture',data:{id:'sub_fixture',plan_id:'plan_provider',start_at:1900000000}}};} };
   const screen = load('src/screens/SubscriptionPlansScreen.js', mocks).default;
   const navigation = { navigate: (...args) => navigations.push(args), isFocused: () => true };
   const render = () => { index = 0; let tree = screen({ navigation }); while (typeof tree?.type === 'function') tree = tree.type(tree.props); return tree; };
@@ -120,15 +121,33 @@ test('Buy Now creates one backend order and passes native Razorpay checkout rath
   assert.equal(navigations[0][1].checkout.data.id, 'order_fixture');
   assert.equal(navigations[0][1].url, undefined);
   assert.equal(alerts.length, 0);
+  assert.equal(saved[0][1].data.id,'order_fixture');
   pending = { checkout: { data: { id: 'order_pending' } }, receipt: { razorpay_payment_id: 'pay_pending' } };
+  const beforePlan=navigations.length;
+  await flatten(render()).find(node=>node.props?.onPress&&JSON.stringify(node.props.children).includes('Take Selected Plan')).props.onPress();
+  assert.equal(navigations.length,beforePlan);
+  assert.equal(flatten(render()).find(node=>node.type==='Modal').props.visible,true);
+  assert.ok(flatten(render()).some(node=>node.props?.accessibilityLabel==='Start 15 Days Free Trial with Autopay'));
   await buy().props.onPress();
   assert.equal(orders, 1);
+  assert.equal(alerts.at(-1)[0],'Earlier checkout saved');
+  assert.equal(alerts.at(-1)[2].some(action=>action.text==='I did not pay'),false);
+  alerts.at(-1)[2].find(action=>action.text==='Check status').onPress();
   assert.equal(navigations.at(-1)[1].pendingPayment, pending);
-  pending = null;
+  alerts.length=0;
+  pending = {checkout:{data:{id:'order_unpaid'}},receipt:null};
+  await buy().props.onPress();assert.equal(orders,1);
+  await alerts.at(-1)[2].find(action=>action.text==='I did not pay').onPress();assert.equal(pending,null);
+  alerts.length=0;
+  const trial=flatten(render()).find(node=>node.props?.accessibilityLabel==='Start 15 Days Free Trial with Autopay');
+  assert.ok(trial);await trial.props.onPress();assert.equal(subscriptions,1);assert.equal(orders,1);
+  assert.equal(navigations.at(-1)[1].checkout.mode,'trial');assert.equal(saved.at(-1)[1].data.id,'sub_fixture');
   let expired = 0;
   mocks['../context/AuthContext'].useAuth = () => ({ user: { _id: 'fixture-user' }, handleUnauthorized: async error => { assert.equal(error.response.status, 401); expired++; return true; } });
   mocks['../services/api'].createPaymentOrder = async () => { throw { response: { status: 401 } }; };
   await buy().props.onPress();
   assert.equal(expired, 1);
   assert.equal(alerts.length, 0);
+  mocks['../context/AuthContext'].useAuth=()=>({user:{_id:'fixture-user',razorpaySubscriptionId:'sub_existing',subscriptionStatus:'authenticated'}});
+  await buy().props.onPress();assert.equal(expired,1);assert.equal(alerts.at(-1)[0],'Autopay already set up');
 });

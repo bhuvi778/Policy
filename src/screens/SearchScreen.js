@@ -13,6 +13,8 @@ import RecipientSheet from '../components/RecipientSheet';
 import { downloadTemplateToDevice } from '../services/downloads';
 import { useAuth } from '../context/AuthContext';
 import { SHOW_PLAN_ENTRY_POINTS } from '../utils/platform';
+import ContentFilters from '../components/ContentFilters';
+import useMaterialFilters from '../hooks/useMaterialFilters';
 
 const POPULAR_SEARCHES = [
   'Life Insurance', 'Birthday Card', 'Daily Motivation',
@@ -56,6 +58,9 @@ const SearchScreen = ({ navigation }) => {
   const [error, setError] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState(null);
   const inputRef = useRef(null);
+  const materialResults = results.filter(item => item.kind === 'material');
+  const materialFilters = useMaterialFilters(materialResults, { scopeKey: profileRole, baseQuery: query, allowGlobal: query.trim().length >= 2, inferScope: false });
+  const visibleResults = materialFilters.active ? materialFilters.items.map(item => ({ ...item, kind: 'material' })) : results;
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -151,13 +156,13 @@ const SearchScreen = ({ navigation }) => {
 
   const renderEmpty = () => (
     <View style={styles.emptyWrap}>
-      {loading ? (
+      {loading || materialFilters.loading ? (
         <ActivityIndicator color={Colors.primary} />
       ) : (
         <Ionicons name="search-outline" size={48} color={Colors.border} />
       )}
       <Text style={styles.emptyText}>
-        {loading ? 'Searching...' : error || `No results for "${query}"`}
+        {loading || materialFilters.loading ? 'Searching...' : error || (materialFilters.active ? 'No results match these filters. Try Clear all.' : `No results for "${query}"`)}
       </Text>
     </View>
   );
@@ -191,6 +196,7 @@ const SearchScreen = ({ navigation }) => {
         </View>
       </View>
 
+      {query.length >= 2 ? <ContentFilters filters={materialFilters.filters} onChange={materialFilters.setFilters} onReset={materialFilters.reset} tags={materialFilters.tags} count={visibleResults.length} loading={materialFilters.loading} error={materialFilters.error} onRetry={materialFilters.retry} showSearch={false} /> : null}
       {query.length < 2 ? (
         <View style={styles.suggestWrap}>
           <Text style={styles.suggestTitle}>Popular Searches</Text>
@@ -209,11 +215,13 @@ const SearchScreen = ({ navigation }) => {
         </View>
       ) : (
         <FlatList
-          data={results}
+          data={visibleResults}
+          onEndReached={materialFilters.loadMore}
+          onEndReachedThreshold={0.5}
           keyExtractor={(item, index) => `${item.kind}-${item.id}-${index}`}
           renderItem={renderResult}
           ListEmptyComponent={renderEmpty}
-          contentContainerStyle={results.length === 0 ? styles.emptyContainer : styles.listContent}
+          contentContainerStyle={visibleResults.length === 0 ? styles.emptyContainer : styles.listContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
           ItemSeparatorComponent={() => <View style={styles.separator} />}
@@ -221,6 +229,7 @@ const SearchScreen = ({ navigation }) => {
           maxToRenderPerBatch={10}
           initialNumToRender={12}
           windowSize={5}
+          ListFooterComponent={materialFilters.hasMore ? <TouchableOpacity style={{ padding: 16, alignItems: 'center' }} onPress={materialFilters.loadMore}><Text style={{ color: Colors.primary }}>{materialFilters.loading ? 'Loading more...' : 'Load more results'}</Text></TouchableOpacity> : null}
         />
       )}
 

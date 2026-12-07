@@ -20,3 +20,9 @@
 -keepclasseswithmembers class * {
     public void onPayment*(...);
 }
+
+# R8 can merge Media3's API-31-only media metrics references into classes loaded
+# on Android 9-11, causing LogSessionId NoClassDefFoundError during reel export.
+# Keep the transformer boundaries intact; other libraries remain optimized.
+# https://github.com/androidx/media/issues/2535
+-keep,allowobfuscation class androidx.media3.transformer.** { *; }

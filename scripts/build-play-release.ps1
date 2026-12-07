@@ -1,6 +1,6 @@
 param(
-  [ValidateRange(1,2100000000)][int]$VersionCode = 53,
-  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$VersionName = '1.0.52',
+  [ValidateRange(1,2100000000)][int]$VersionCode = 54,
+  [ValidatePattern('^\d+\.\d+\.\d+$')][string]$VersionName = '1.0.53',
   [string]$OutputDirectory = ''
 )
 $ErrorActionPreference = 'Stop'

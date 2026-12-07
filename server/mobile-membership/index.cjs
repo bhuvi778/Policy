@@ -13,6 +13,7 @@ module.exports = function createMembershipService({ mongoose, User, Plan, Catego
     _id: String, userId: { type: schema.Types.ObjectId, required: true }, planId: schema.Types.ObjectId,
     amount: Number, currency: String, selectedCategories: [schema.Types.ObjectId], selectedAddons: [schema.Types.ObjectId],
     subtotalPaise: Number, discountPaise: Number, couponId: schema.Types.ObjectId, validityDays: Number, planName: String, isLeaderIncluded: Boolean, createdAt: Date,
+    mode: String, providerPlanId: String, startsAt: Date, trialAppliedAt: Date, couponCountedAt: Date,
   }));
   const Receipt = mongoose.models.MobileMembershipReceipt || mongoose.model('MobileMembershipReceipt', new schema({
     _id: String, userId: { type: schema.Types.ObjectId, required: true }, orderId: String, planId: schema.Types.ObjectId,
@@ -22,8 +23,13 @@ module.exports = function createMembershipService({ mongoose, User, Plan, Catego
     invoiceLeaseUntil: Date, invoiceAttempts: { type: Number, default: 0 }, invoiceNextAttemptAt: Date,
     whatsAppState: String, whatsAppLeaseUntil: Date,
   }, { timestamps: true }));
+  const WebhookJob = mongoose.models.MobilePaymentWebhook || mongoose.model('MobilePaymentWebhook', new schema({
+    _id: String, reference: String, subscription: Boolean,
+    state: { type: String, default: 'pending' }, leaseUntil: Date,
+    attempts: { type: Number, default: 0 }, nextAttemptAt: Date,
+  }, { timestamps: true }));
   let initialization;
-  const ready = () => initialization ||= Promise.all([Order.init(), Receipt.init()]);
+  const ready = () => initialization ||= Promise.all([Order.init(), Receipt.init(), WebhookJob.init()]).catch(error => { initialization = null; throw error; });
 
   async function profileCompleted(userId, body = {}, { markComplete = true } = {}) {
     const user = await User.findById(userId);
@@ -55,11 +61,11 @@ module.exports = function createMembershipService({ mongoose, User, Plan, Catego
     return granted?.trial || (await User.findById(userId).lean())?.trial || null;
   }
 
-  async function rememberOrder({ order, userId, planId, selectedCategories = [], selectedAddons = [], subtotal, discountAmount = 0, couponCode }) {
+  async function rememberOrder({ order, userId, planId, selectedCategories = [], selectedAddons = [], subtotal, discountAmount = 0, couponCode, mode = 'direct', providerPlanId, startsAt }) {
     await ready();
     const plan = await Plan.findById(planId).lean();
     if (!plan || plan.isActive === false) throw fail(400, 'This plan is not available.');
-    if (!/^order_[A-Za-z0-9]+$/.test(order?.id || '') || !Number.isSafeInteger(order.amount) || order.amount <= 0) throw fail(503, 'The payment order could not be confirmed.');
+    if (!(mode === 'trial' ? /^sub_[A-Za-z0-9]+$/ : /^order_[A-Za-z0-9]+$/).test(order?.id || '') || !Number.isSafeInteger(order.amount) || order.amount <= 0) throw fail(503, 'The payment order could not be confirmed.');
     if (!Array.isArray(selectedCategories) || !Array.isArray(selectedAddons)) throw fail(400, 'Invalid category selection.');
     const categories = [...new Set(selectedCategories.map(String))];
     const addons = [...new Set(selectedAddons.map(String))];
@@ -72,7 +78,7 @@ module.exports = function createMembershipService({ mongoose, User, Plan, Catego
     if (selected.some(value => !found.has(value))) throw fail(400, 'A selected category is unavailable.');
     const coupon = Coupon && discountAmount > 0 && typeof couponCode === 'string' ? await Coupon.findOne({ code: couponCode.toUpperCase(), isActive: true }).lean() : null;
     const saved = await Order.findOneAndUpdate({ _id: order.id }, { $setOnInsert: { userId, planId, amount: order.amount, currency: order.currency || 'INR', selectedCategories: categories, selectedAddons: addons,
-      subtotalPaise: Number.isFinite(subtotal) ? Math.round(subtotal * 100) : order.amount, discountPaise: Math.round(discountAmount * 100), couponId: coupon?._id, validityDays: plan.validityDays, planName: plan.name, isLeaderIncluded: plan.isLeaderIncluded === true, createdAt: new Date(now()) } }, { upsert: true, returnDocument: 'after' }).lean();
+      subtotalPaise: Number.isFinite(subtotal) ? Math.round(subtotal * 100) : order.amount, discountPaise: Math.round(discountAmount * 100), couponId: coupon?._id, validityDays: plan.validityDays, planName: plan.name, isLeaderIncluded: plan.isLeaderIncluded === true, createdAt: new Date(now()), mode, providerPlanId, startsAt } }, { upsert: true, returnDocument: 'after' }).lean();
     if (id(saved.userId) !== id(userId)) throw fail(403, 'This order belongs to another account.');
     return saved;
   }
@@ -87,6 +93,12 @@ module.exports = function createMembershipService({ mongoose, User, Plan, Catego
     const payment = await razorpay.payments.fetch(body.razorpay_payment_id);
     if (payment.id !== body.razorpay_payment_id || payment.order_id !== order._id || payment.amount !== order.amount || payment.currency !== order.currency) throw fail(400, 'Payment details do not match this order.');
     if (payment.status !== 'captured') throw fail(409, 'Payment capture is pending. Check status before paying again.');
+    return activateCaptured(userId, order, payment);
+  }
+
+  async function activateCaptured(userId, order, payment, options = {}) {
+    if (payment.order_id !== order._id && !options.subscriptionId) throw fail(400, 'Payment order mismatch.');
+    if (payment.amount !== order.amount || payment.currency !== order.currency || payment.status !== 'captured' || payment.refunded || payment.amount_refunded > 0) throw fail(409, 'The full payment has not been captured.');
     // MongoDB replica-set transactions keep receipt, entitlement and invoice
     // scheduling atomic. No emails or provider writes happen in a transaction.
     await mongoose.connection.transaction(async session => {
@@ -99,20 +111,87 @@ module.exports = function createMembershipService({ mongoose, User, Plan, Catego
       if (!Number.isSafeInteger(days) || days <= 0) throw fail(503, 'The purchased plan has invalid validity.');
       const currentExpiry = +new Date(user.planExpiryDate || 0);
       const base = id(user.activePlan) === id(plan._id) && currentExpiry > now() ? currentExpiry : now();
-      const expiresAt = new Date(base + days * DAY);
-      user.activePlan = plan._id; user.planExpiryDate = expiresAt; user.subscriptionType = order.planName;
-      user.unlockedCategories = order.selectedCategories;
-      user.purchasedAddons = [...new Set([...(user.purchasedAddons || []).map(id), ...order.selectedAddons.map(id)])];
-      user.hasLeaderAccess = order.isLeaderIncluded === true; user.lastPaidMembershipAt = new Date(now());
+      const expiresAt = options.expiresAt ? new Date(options.expiresAt) : new Date(base + days * DAY);
+      if (!Number.isFinite(+expiresAt) || +expiresAt <= now()) throw fail(409, 'This billing period has ended.');
+      const alreadyCovered = user.activePlan && (!user.planExpiryDate || currentExpiry > now());
+      const replaceEntitlement = !options.subscriptionId || !alreadyCovered ||
+        (id(user.activePlan) === id(plan._id) && user.planExpiryDate && currentExpiry < +expiresAt);
+      // A delayed old recurring event must not shorten an admin extension,
+      // lifetime access, or replace a different currently active paid plan.
+      if (replaceEntitlement) {
+        user.activePlan = plan._id; user.planExpiryDate = expiresAt; user.subscriptionType = order.planName;
+        user.unlockedCategories = order.selectedCategories;
+        user.purchasedAddons = [...new Set([...(user.purchasedAddons || []).map(id), ...order.selectedAddons.map(id)])];
+        user.hasLeaderAccess = order.isLeaderIncluded === true;
+        if (options.subscriptionId) { user.razorpaySubscriptionId = options.subscriptionId; user.subscriptionStatus = 'active'; }
+      }
+      user.lastPaidMembershipAt = new Date(now());
       if (user.trial?.granted) user.trial.status = 'converted';
       await user.save({ session });
-      if (Coupon && order.couponId) await Coupon.updateOne({ _id: order.couponId }, { $inc: { currentUses: 1 } }, { session });
+      if (Coupon && order.couponId) {
+        const claimed = await Order.updateOne({ _id: order._id, couponCountedAt: null }, { $set: { couponCountedAt: new Date(now()) } }, { session });
+        if (claimed.modifiedCount) await Coupon.updateOne({ _id: order.couponId }, { $inc: { currentUses: 1 } }, { session });
+      }
       await Receipt.create([{ _id: payment.id, userId, orderId: order._id, planId: plan._id, planName: order.planName, amount: payment.amount, currency: payment.currency,
         capturedAt: new Date((payment.created_at || Math.floor(now() / 1000)) * 1000), expiresAt,
         invoiceNumber: `PB-${payment.id.replace(/^pay_/, '')}`, customerName: user.name, customerEmail: user.email, customerMobile: user.mobile,
         subtotalPaise: order.subtotalPaise, invoiceState: 'pending', whatsAppState: user.membershipWhatsAppConsent && approvedWhatsAppTemplate ? 'pending' : 'not_requested' }], { session });
     });
     return { success: true, invoiceStatus: (await Receipt.findById(payment.id).lean()).invoiceState, paymentId: payment.id };
+  }
+
+  const reconciliations = new Map();
+  async function reconcileOrder(userId, reference) {
+    await ready();
+    if (!/^order_[A-Za-z0-9]+$/.test(reference || '')) throw fail(400, 'Invalid order reference.');
+    const order = await Order.findById(reference).lean();
+    if (!order || id(order.userId) !== id(userId)) throw fail(403, 'This payment order does not belong to your account.');
+    const perform = async () => {
+      const existing = await Receipt.findOne({ orderId: reference }).lean();
+      if (existing) return { state: 'paid', verified: true, reference, planId: id(order.planId), paymentId: existing._id };
+      if (!razorpay?.orders?.fetchPayments) throw fail(503, 'Payment status is temporarily unavailable.');
+      const result = await razorpay.orders.fetchPayments(reference);
+      if (!Array.isArray(result?.items)) throw fail(503, 'Payment provider returned an incomplete status.');
+      const captured = result.items.find(p => p.order_id === reference && p.status === 'captured' && p.amount === order.amount && p.currency === order.currency && !p.refunded && !p.amount_refunded);
+      if (captured) {
+        await activateCaptured(userId, order, captured);
+        return { state: 'paid', verified: true, reference, planId: id(order.planId), paymentId: captured.id };
+      }
+      // Failed attempts do not make a later authorisation impossible. Keep the
+      // same owned order open; the client can resume it rather than charge again.
+      return { state: result.items.length ? 'pending' : 'created', verified: false, reference, planId: id(order.planId) };
+    };
+    if (!reconciliations.has(reference)) {
+      const task = perform(); reconciliations.set(reference, task);
+      task.finally(() => reconciliations.delete(reference)).catch(() => {});
+    }
+    return reconciliations.get(reference);
+  }
+
+  async function enqueueWebhook(eventId, reference, subscription) {
+    await ready();
+    if (!/^(order_|sub_)[A-Za-z0-9]+$/.test(reference || '')) return;
+    await WebhookJob.updateOne({ _id: eventId }, { $setOnInsert: { reference, subscription: !!subscription, state: 'pending' } }, { upsert: true });
+  }
+  async function processOneWebhook(subscriptionService) {
+    await ready();
+    const current = new Date(now());
+    const job = await WebhookJob.findOneAndUpdate({ state: { $in: ['pending', 'processing'] }, $and: [
+      { $or: [{ leaseUntil: null }, { leaseUntil: { $lte: current } }] }, { $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: current } }] },
+    ] }, { $set: { state: 'processing', leaseUntil: new Date(now() + 300000) }, $inc: { attempts: 1 } }, { returnDocument: 'after' }).lean();
+    if (!job) return false;
+    try {
+      const order = await Order.findById(job.reference).lean();
+      if (order) {
+        if (job.subscription) await subscriptionService.reconcile(order.userId, order._id);
+        else await reconcileOrder(order.userId, order._id);
+      }
+      await WebhookJob.updateOne({ _id: job._id }, { $set: { state: order ? 'done' : 'unknown_order', leaseUntil: null } });
+      return true;
+    } catch (_) {
+      await WebhookJob.updateOne({ _id: job._id }, { $set: { state: 'pending', leaseUntil: null, nextAttemptAt: new Date(now() + Math.min(3600000, 30000 * 2 ** Math.min(job.attempts, 7))) } });
+      return false;
+    }
   }
 
   async function assertMaterialAccess(userId, material) {
@@ -182,7 +261,7 @@ module.exports = function createMembershipService({ mongoose, User, Plan, Catego
       await Receipt.updateOne({ _id: receipt._id }, { $set: { whatsAppState: 'pending', whatsAppLeaseUntil: new Date(now() + 300000) } }); return false;
     }
   }
-  return { profileCompleted, grantRegistrationTrial, rememberOrder, verifyAndActivate, assertMaterialAccess, deliverOneInvoice, deliverOneWhatsApp, models: { Order, Receipt } };
+  return { profileCompleted, grantRegistrationTrial, rememberOrder, verifyAndActivate, activateCaptured, reconcileOrder, enqueueWebhook, processOneWebhook, assertMaterialAccess, deliverOneInvoice, deliverOneWhatsApp, models: { Order, Receipt, WebhookJob } };
 };
 module.exports.liveTrial = liveTrial;
 module.exports.livePaid = livePaid;

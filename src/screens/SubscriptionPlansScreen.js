@@ -21,13 +21,14 @@ import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Colors } from '../theme/colors';
 import { useAuth } from '../context/AuthContext';
-import { paymentOwner, readPendingPayment } from '../services/paymentRecovery';
+import { paymentOwner, readPendingPayment, readSavedPayments, savePendingPayment, clearPendingPayment, deferUnpaidCheckout } from '../services/paymentRecovery';
 import { BRAND, getSubscriptionInfo } from '../services/appData';
 import { getCheckoutDetails } from '../services/paymentCheckout';
 import { getUserProfileRole, normalizeProfileRole } from '../services/contentMapper';
 import {
   createPaymentOrder,
   createPaymentSubscription,
+  cancelPaymentAutopay,
   getAllMaterialSubcategories,
   getMaterialCategories,
   getPlans,
@@ -293,6 +294,7 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
   const [couponError, setCouponError] = useState('');
   const [paymentMode, setPaymentMode] = useState('');
   const [pendingPayment, setPendingPayment] = useState(null);
+  const [managingAutopay, setManagingAutopay] = useState(false);
   const checkoutBusy = useRef(false);
   const owner = paymentOwner(user);
   const currentOwner = useRef(owner);
@@ -309,9 +311,28 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
   }, [navigation, owner]);
 
   const resumePayment = pending => {
+    if (currentOwner.current !== owner || currentToken.current !== token) return;
     setCheckoutVisible(false);
     navigation.navigate('PaymentWebView', { checkout: pending.checkout, pendingPayment: pending, fromRegistration, title: 'Payment status' });
   };
+
+  const stopAutopay = () => Alert.alert('Cancel future Autopay charges?', 'This stops future recurring debits. Your current access keeps its existing expiry. A separate Buy Now purchase does not cancel Autopay automatically.', [
+    { text: 'Keep Autopay', style: 'cancel' },
+    { text: 'Cancel Autopay', style: 'destructive', onPress: async () => {
+      if (managingAutopay) return;
+      setManagingAutopay(true);
+      try {
+        const result = await cancelPaymentAutopay();
+        if (currentOwner.current !== owner || currentToken.current !== token) return;
+        if (result?.data?.success !== true) throw new Error('Cancellation has not been confirmed.');
+        const pending = await readPendingPayment(user);
+        if (pending?.checkout?.mode === 'trial') { await clearPendingPayment(user, pending.checkout); setPendingPayment(null); }
+        await refreshProfile?.({ force: true, membershipOnly: true });
+        Alert.alert('Autopay cancelled', 'Future recurring charges have been stopped.');
+      } catch (error) { if (currentOwner.current === owner && currentToken.current === token) Alert.alert('Cancellation pending', error?.message || 'Please check Autopay status before buying again.'); }
+      finally { if (currentOwner.current === owner && currentToken.current === token) setManagingAutopay(false); }
+    } },
+  ]);
 
   const selectedPlan = useMemo(
     () => plans.find((plan) => getPlanId(plan) === selectedPlanId) || plans[0],
@@ -417,6 +438,11 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
     });
   };
 
+  const leavePlans = () => {
+    if (fromRegistration) return goBackToLogin();
+    navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
+  };
+
   const loadPlans = async (isRefresh) => {
     if (isRefresh) {
       setRefreshing(true);
@@ -493,7 +519,8 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
 
   const handleTakePlan = async () => {
     const pending = await readPendingPayment(user);
-    if (pending) { setPendingPayment(pending); resumePayment(pending); return; }
+    if (currentOwner.current !== owner || currentToken.current !== token) return;
+    setPendingPayment(pending);
     if (!selectedPlan) {
       Alert.alert('Select plan', 'Please select a membership plan first.');
       return;
@@ -561,6 +588,10 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
 
   const handlePaymentCheckout = async (mode = 'direct') => {
     if (!selectedPlan || checkoutBusy.current) return;
+    if (mode === 'direct' && (user?.autopaySubscriptionId || user?.razorpaySubscriptionId) && !['cancelled', 'completed', 'expired'].includes(user.subscriptionStatus)) {
+      Alert.alert('Autopay already set up', 'Cancel future Autopay charges on this screen before starting a separate Buy Now purchase.');
+      return;
+    }
     if (
       selectedCategoryIds.length < selectedCategoryCount &&
       categoryOptions.length >= selectedCategoryCount
@@ -575,9 +606,25 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
     setProcessing(true);
     setPaymentMode(mode);
     try {
-      const pending = await readPendingPayment(user);
+      const savedCheckouts = await readSavedPayments(user);
+      const pending = savedCheckouts.find(value => !value.deferredAt || value.receipt || value.verified);
       if (currentOwner.current !== owner || currentToken.current !== token) return;
-      if (pending) { setPendingPayment(pending); resumePayment(pending); return; }
+      if (pending) {
+        setPendingPayment(pending);
+        const actions = [
+          { text: 'Stay', style: 'cancel' },
+          { text: 'Check status', onPress: () => resumePayment(pending) },
+        ];
+        if (!pending.receipt && !pending.verified) actions.push({ text: 'I did not pay', onPress: async () => {
+          if (currentOwner.current !== owner || currentToken.current !== token) return;
+          try {
+            await deferUnpaidCheckout(user, pending.checkout);
+            if (currentOwner.current === owner && currentToken.current === token) setPendingPayment(null);
+          } catch (error) { if (currentOwner.current === owner && currentToken.current === token) Alert.alert('Checkout still saved', error?.message || 'Please check its status.'); }
+        } });
+        Alert.alert('Earlier checkout saved', 'If money was deducted, check its status before paying again. If you did not pay, choose "I did not pay", then select Buy Now or Trial again.', actions);
+        return;
+      }
       const explicitSelectedAddons = addonOptions
         .filter((option) => selectedAddonIds.includes(option.id))
         .map((option) => option.id);
@@ -601,27 +648,22 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
       if (currentOwner.current !== owner || currentToken.current !== token || navigation.isFocused?.() === false) return;
       const details = getCheckoutDetails(res.data, mode);
       if (details.nativeReady) {
+        const nextCheckout = {
+          mode, key: details.key, data: details.data,
+          planId: getPlanId(selectedPlan), planName: selectedPlan.name,
+          previousPlanId: String(user?.activePlan?._id || user?.activePlan?.id || user?.activePlan || ''),
+          previousValidTill: subscription.validTill || '', selectedCategories: selectedCategoryIds,
+          selectedAddons, couponCode: coupon?.code || '',
+          user: { name: user?.name || '', email: user?.email || '', mobile: user?.mobile || '' },
+        };
+        // Persist the server reference before any external payment app can run.
+        await savePendingPayment(user, nextCheckout);
+        if (currentOwner.current !== owner || currentToken.current !== token) return;
         setCheckoutVisible(false);
         navigation.navigate('PaymentWebView', {
           title: mode === 'trial' ? '15 Days Free Trial' : toTitleCase(selectedPlan?.name || 'Membership Payment'),
           fromRegistration,
-          checkout: {
-            mode,
-            key: details.key,
-            data: details.data,
-            planId: getPlanId(selectedPlan),
-            planName: selectedPlan.name,
-            previousPlanId: String(user?.activePlan?._id || user?.activePlan?.id || user?.activePlan || ''),
-            previousValidTill: subscription.validTill || '',
-            selectedCategories: selectedCategoryIds,
-            selectedAddons,
-            couponCode: coupon?.code || '',
-            user: {
-              name: user?.name || '',
-              email: user?.email || '',
-              mobile: user?.mobile || '',
-            },
-          },
+          checkout: nextCheckout,
         });
         return;
       }
@@ -666,7 +708,7 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
     <View style={styles.root}>
       <StatusBar backgroundColor={Colors.primary} barStyle="light-content" />
       <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
-        <TouchableOpacity style={styles.iconBtn} onPress={subscription.active && !fromRegistration ? continueNext : goBackToLogin}>
+        <TouchableOpacity style={styles.iconBtn} onPress={leavePlans}>
             <MaterialIcons name="arrow-back" size={24} color="#fff" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Membership Plan</Text>
@@ -689,6 +731,10 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
         {route?.params?.trialExpired || subscription.trialExpired ? <View style={styles.checkoutSummary}><Text style={styles.checkoutMeta}>Your free trial has ended. Choose a plan to continue premium downloads. Free app features remain available.</Text></View> : null}
         {route?.params?.registrationTrialUnconfirmed && !subscription.active ? <View style={styles.checkoutSummary}><Text style={styles.checkoutMeta}>Your account is ready. Free-trial activation has not been confirmed by the server. Refresh membership status before choosing a paid plan.</Text></View> : null}
         {subscription.isTrial ? <View style={styles.checkoutSummary}><Text style={styles.checkoutMeta}>Free trial: {subscription.daysRemaining} day(s) remaining. Ends {new Date(subscription.validTill).toLocaleDateString()}.</Text></View> : null}
+        {(user?.autopaySubscriptionId || user?.razorpaySubscriptionId) && !['cancelled', 'completed', 'expired'].includes(user.subscriptionStatus) ? <View style={styles.checkoutSummary}>
+          <Text style={styles.checkoutMeta}>Autopay is set up on your account. Cancel future recurring charges before making a separate Buy Now purchase.</Text>
+          <TouchableOpacity style={styles.checkoutSecondary} disabled={managingAutopay} onPress={stopAutopay}><Text style={styles.checkoutSecondaryText}>{managingAutopay ? 'Checking...' : 'Cancel Autopay'}</Text></TouchableOpacity>
+        </View> : null}
         {pendingPayment ? <View style={styles.checkoutSummary}>
           <Text style={styles.checkoutMeta}>Payment confirmation pending. Check status before paying again.</Text>
           <TouchableOpacity style={styles.checkoutSecondary} onPress={() => resumePayment(pendingPayment)}>
@@ -787,8 +833,8 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
             </Text>
           </TouchableOpacity>
         ) : (
-          <TouchableOpacity style={styles.secondaryBtn} onPress={goBackToLogin} disabled={processing}>
-            <Text style={styles.secondaryBtnText}>Back to login</Text>
+          <TouchableOpacity style={styles.secondaryBtn} onPress={leavePlans} disabled={processing}>
+            <Text style={styles.secondaryBtnText}>{fromRegistration ? 'Back to login' : 'Back to Home'}</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -814,6 +860,12 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
               </TouchableOpacity>
             </View>
 
+            <ScrollView
+              style={styles.checkoutScroll}
+              contentContainerStyle={styles.checkoutScrollContent}
+              keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled
+            >
             <View style={styles.checkoutSummary}>
               <Text style={styles.checkoutPlan}>{formatPrice(selectedPlan?.price)}</Text>
               <Text style={styles.checkoutMeta}>{getDurationLabel(selectedPlan?.validityDays)} validity</Text>
@@ -921,7 +973,12 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
               <Text style={styles.checkoutPlan}>{formatPrice(estimatedTotal)}</Text>
             </View>
 
-            <Text style={styles.categoryHint}>Eligible new accounts receive their registration trial automatically, without a payment mandate. Buying a plan starts a paid purchase.</Text>
+            <Text style={styles.categoryHint}>Trial with Autopay: authorise a recurring mandate in Razorpay. Eligible accounts get up to 15 days before the first scheduled charge; any remaining registration trial is included. After that, the authorised plan amount is charged automatically each billing cycle. Review the amount and first debit date in Razorpay before approving. You can cancel the mandate in your payment app. Buy Now is a separate immediate purchase.</Text>
+            </ScrollView>
+            <View style={styles.checkoutActions}>
+            <TouchableOpacity style={[styles.checkoutPrimary, processing && { opacity: 0.72 }]} onPress={() => handlePaymentCheckout('trial')} disabled={processing} activeOpacity={0.86} accessibilityLabel="Start 15 Days Free Trial with Autopay">
+              {processing && paymentMode === 'trial' ? <ActivityIndicator color="#fff" /> : <><MaterialIcons name="autorenew" size={20} color="#fff" /><Text style={styles.checkoutPrimaryText}>Start 15 Days Free Trial</Text></>}
+            </TouchableOpacity>
             <TouchableOpacity
               style={[styles.checkoutSecondary, processing && { opacity: 0.72 }]}
               onPress={() => handlePaymentCheckout('direct')}
@@ -931,6 +988,7 @@ const SubscriptionPlansScreen = ({ navigation, route }) => {
               <MaterialIcons name="payment" size={20} color={Colors.primary} />
               <Text style={styles.checkoutSecondaryText}>Buy Now</Text>
             </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -962,6 +1020,9 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
     width: '100%',
   },
+  checkoutScroll: { flexShrink: 1 },
+  checkoutScrollContent: { paddingBottom: 8 },
+  checkoutActions: { flexShrink: 0, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#ECEFF3' },
   checkoutHeader: {
     alignItems: 'center',
     flexDirection: 'row',

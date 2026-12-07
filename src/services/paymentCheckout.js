@@ -66,6 +66,27 @@ export const buildPaymentVerification = (checkout, response = {}) => {
   };
 };
 
+export const recoverReceiptFromSdkError = (checkout, error) => {
+  const queue = [error]; const seen = new Set();
+  for (let count = 0; queue.length && count < 20; count++) {
+    let value = queue.shift();
+    if (typeof value === 'string' && value.length < 32768) { try { value = JSON.parse(value); } catch (_) { continue; } }
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    const candidate = {
+      razorpay_payment_id: value.razorpay_payment_id || value.payment_id,
+      razorpay_order_id: value.razorpay_order_id || value.order_id,
+      razorpay_subscription_id: value.razorpay_subscription_id || value.subscription_id,
+      razorpay_signature: value.razorpay_signature || value.signature,
+    };
+    if (/^pay_[A-Za-z0-9]+$/.test(candidate.razorpay_payment_id || '') && /^[a-f0-9]{64}$/i.test(candidate.razorpay_signature || '')) {
+      try { buildPaymentVerification(checkout, candidate); return candidate; } catch (_) {}
+    }
+    for (const key of ['data', 'details', 'metadata', 'error', 'description']) if (value[key]) queue.push(value[key]);
+  }
+  return null;
+};
+
 const readId = value => text(typeof value === 'object' ? value?._id || value?.id : value);
 export const membershipMatchesCheckout = (profile, checkout = {}, requireChange = false) => {
   const planId = readId(profile?.activePlan) || readId(profile?.planId) || readId(profile?.subscription?.planId);
@@ -76,6 +97,15 @@ export const membershipMatchesCheckout = (profile, checkout = {}, requireChange 
     return !!expiry && Date.parse(expiry) > Date.parse(checkout.previousValidTill || '1970-01-01');
   }
   return true;
+};
+
+// Only our authenticated reconciliation endpoint can confirm a missing receipt.
+export const reconciliationConfirmsCheckout = (response, checkout) => {
+  const data = response?.data;
+  const result = data?.data;
+  return data?.success === true && result?.verified === true &&
+    ['paid', 'trial_active', 'subscription_active'].includes(result.state) &&
+    result.reference === checkout?.data?.id && String(result.planId || '') === String(checkout?.planId || '') && !!checkout?.planId;
 };
 
 // A URL is only a signal to refresh the authenticated profile, never proof of payment.

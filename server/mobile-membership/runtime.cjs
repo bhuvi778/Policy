@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-let service;
+let service, subscriptions;
 exports.get = () => {
   if (service) return service;
   const root = path.resolve(__dirname, '..');
@@ -22,8 +22,24 @@ exports.get = () => {
     } : undefined });
   return service;
 };
+exports.getSubscriptions = () => {
+  if (subscriptions) return subscriptions;
+  const root = path.resolve(__dirname, '..');
+  const backendRequire = require('node:module').createRequire(path.join(root, 'package.json'));
+  const Razorpay = backendRequire('razorpay');
+  subscriptions = require('./subscriptions.cjs')({ mongoose: backendRequire('mongoose'), User: require(path.join(root, 'models/User')),
+    service: exports.get(), razorpaySecret: process.env.RAZORPAY_KEY_SECRET,
+    razorpay: process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET ? new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET }) : null });
+  return subscriptions;
+};
+exports.router = () => {
+  const root = path.resolve(__dirname, '..');
+  const backendRequire = require('node:module').createRequire(path.join(root, 'package.json'));
+  return require('./router.cjs')({ express: backendRequire('express'), protect: require(path.join(root, 'middlewares/auth')).protect,
+    service: exports.get(), subscriptions: exports.getSubscriptions(), webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET });
+};
 exports.startWorker = () => {
   let busy = false;
-  const tick = async () => { if (busy) return; busy = true; try { const s = exports.get(); await s.deliverOneInvoice(); await s.deliverOneWhatsApp(); } catch (_) { console.error('Membership worker needs attention; confirmation remains queued.'); } finally { busy = false; } };
+  const tick = async () => { if (busy) return; busy = true; try { const s = exports.get(); for (let i = 0; i < 10; i++) { if (!await s.processOneWebhook(exports.getSubscriptions())) break; } await s.deliverOneInvoice(); await s.deliverOneWhatsApp(); } catch (_) { console.error('Membership worker needs attention; confirmation remains queued.'); } finally { busy = false; } };
   const timer = setInterval(tick, 30000); timer.unref(); return () => clearInterval(timer);
 };

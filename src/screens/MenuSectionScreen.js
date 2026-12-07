@@ -14,6 +14,8 @@ import { isDocumentItem, isMediaCollection, isMediaItem } from '../utils/materia
 import { useAuth } from '../context/AuthContext';
 import ProfileFooterPreview from '../components/ProfileFooterPreview';
 import MediaCardPreview from '../components/MediaCardPreview';
+import ContentFilters from '../components/ContentFilters';
+import useMaterialFilters from '../hooks/useMaterialFilters';
 
 const { width } = Dimensions.get('window');
 const CARD_WIDTH = (width - 28 - 8) / 3;
@@ -94,9 +96,9 @@ const MenuSectionScreen = ({ route, navigation }) => {
     };
   }, [categoryId, fallbackInfo, navigation, profileRole, sectionId, serviceCategoryName, serviceSubcategoryName, subcategoryId]);
 
-  if (sectionId === 'prospect') return null;
-
   const { title, data } = sectionInfo;
+  const materialFilters = useMaterialFilters(data, { scopeKey: `${sectionId}:${categoryId}:${subcategoryId}`, scope: { categoryId, subcategoryId }, profileRole, fetchInitially: false });
+  if (sectionId === 'prospect') return null;
   const mediaMode = isMediaCollection(title, data);
 
   const handleCardPress = (item) => {
@@ -163,13 +165,14 @@ const MenuSectionScreen = ({ route, navigation }) => {
             </Text>
           ) : null}
         </View>
-        <TouchableOpacity style={styles.backBtn}>
-          <Ionicons name="search" size={22} color={Colors.white} />
-        </TouchableOpacity>
       </View>
 
+      <ContentFilters filters={materialFilters.filters} onChange={materialFilters.setFilters} onReset={materialFilters.reset} tags={materialFilters.tags} count={materialFilters.items.length} loading={materialFilters.loading} error={materialFilters.error} onRetry={materialFilters.retry} />
+
       <FlatList
-        data={data}
+        data={materialFilters.items}
+        onEndReached={materialFilters.loadMore}
+        onEndReachedThreshold={0.5}
         keyExtractor={(item, i) => `${item.id}-${i}`}
         renderItem={renderCard}
         numColumns={3}
@@ -180,15 +183,16 @@ const MenuSectionScreen = ({ route, navigation }) => {
         initialNumToRender={9}
         maxToRenderPerBatch={9}
         windowSize={7}
+        ListFooterComponent={materialFilters.hasMore ? <TouchableOpacity style={{ padding: 16, alignItems: 'center' }} onPress={materialFilters.loadMore}><Text style={{ color: Colors.primary }}>{materialFilters.loading ? 'Loading more...' : 'Load more results'}</Text></TouchableOpacity> : null}
         ListHeaderComponent={loading ? (
           <View style={styles.loadingBar}>
             <ActivityIndicator size="small" color={Colors.primary} />
             <Text style={styles.loadingText}>Loading latest content...</Text>
           </View>
         ) : null}
-        ListEmptyComponent={!loading ? (
+        ListEmptyComponent={!loading && !materialFilters.loading ? (
           <View style={styles.emptyListWrap}>
-            <Text style={styles.emptyListText}>{sectionInfo.source === 'unavailable' ? 'The content server is not responding. Please reopen this section in a moment.' : 'No templates available in this section yet.'}</Text>
+            <Text style={styles.emptyListText}>{materialFilters.active ? 'No content matches these filters. Clear filters to see this section again.' : sectionInfo.source === 'unavailable' ? 'The content server is not responding. Please reopen this section in a moment.' : 'No templates available in this section yet.'}</Text>
           </View>
         ) : null}
       />

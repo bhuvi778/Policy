@@ -19,7 +19,7 @@ function loader(overrides = {}) {
       if (id.startsWith('.')) return load(path.resolve(path.dirname(filename), id + (path.extname(id) ? '' : '.js')));
       return require(id);
     };
-    new Function('require', 'module', 'exports', code)(req, module, module.exports);
+    new Function('require', 'module', 'exports', 'setTimeout', 'clearTimeout', code)(req, module, module.exports, overrides.__setTimeout || setTimeout, overrides.__clearTimeout || clearTimeout);
     return module.exports;
   }
   return load;
@@ -229,30 +229,32 @@ test('fresh revoked membership removes stale active-plan fields while keeping pe
   assert.equal(getSubscriptionInfo(merged).active, false);
 });
 
-function paymentHarness({ response, sdkError, verificationError, active = true, hosted = false, pendingPayment, profile, mode = 'direct', storageError = false, onUnauthorized, fromRegistration = true, refreshProfile: readProfile, onClearPending, verifyPayment, expectedMembership } = {}) {
+function paymentHarness({ response, sdkError, sdkPromise, verificationError, active = true, hosted = false, pendingPayment, profile, mode = 'direct', storageError = false, onUnauthorized, fromRegistration = true, refreshProfile: readProfile, onClearPending, verifyPayment, expectedMembership, reconcile, previousPlanId, previousValidTill } = {}) {
   let index = 0;
   const hooks = [], effects = [], alerts = [], verifiedBodies = [], resets = [], openedUrls = [], refreshes = [], appStateListeners = [], sdkOptions = [];
   let opened = 0;
+  const saved = [], reconciliations = [], timers = new Map(); let timerId = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
     useState(value) { const key = index++; if (!(key in hooks)) hooks[key] = value; return [hooks[key], value => { hooks[key] = value; }]; },
     useRef(value) { const key = index++; return hooks[key] ||= { current: value }; },
     useEffect(fn) { index++; effects.push(fn); }, useCallback(fn) { index++; return fn; },
   };
-  const verify = async body => { verifiedBodies.push(body); if (verificationError) throw verificationError; if (verifyPayment) return verifyPayment(body); };
-  const api = { verifyPaymentOrder: verify, verifyPaymentSubscription: verify };
+  const verify = async body => { verifiedBodies.push(body); if (verificationError) throw verificationError; if (verifyPayment) await verifyPayment(body); return { data: { success: true } }; };
+  const api = { verifyPaymentOrder: verify, verifyPaymentSubscription: verify, reconcilePayment: async value => { reconciliations.push(value); return reconcile ? reconcile(value) : {data:{success:true,data:{state:'pending'}}}; } };
   const service = { ...checkout, waitForMembership: (refresh, isActive, options) => checkout.waitForMembership(refresh, isActive, { ...options, attempts: 1, delayMs: 0 }) };
   const screen = loader({
+    __setTimeout: (fn, ms) => { const id=++timerId;timers.set(id,{fn,ms});return id; }, __clearTimeout: id => timers.delete(id),
     react: React,
     'react-native': { View: 'View', Text: 'Text', TouchableOpacity: 'Button', StatusBar: 'StatusBar', ActivityIndicator: 'Spinner', StyleSheet: { create: x => x }, Alert: { alert: (...args) => alerts.push(args) }, AppState: { addEventListener: (_, fn) => { appStateListeners.push(fn); return { remove() { const i=appStateListeners.indexOf(fn); if(i>=0)appStateListeners.splice(i,1); } }; } }, Linking: { canOpenURL: async () => false, openURL: async url => openedUrls.push(url) } },
     'react-native-webview': { WebView: 'WebView' }, 'react-native-vector-icons/MaterialIcons': () => null,
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0 }) },
     '../theme/colors': { Colors: {} }, '../context/AuthContext': { useAuth: () => ({ user: { _id: 'fixture-user' }, token: 'fixture-token', handleUnauthorized: onUnauthorized, refreshProfile: async options => { refreshes.push(options); return readProfile ? readProfile(options) : profile || { activePlan: active ? { _id: 'plan_fixture' } : null, planExpiryDate: active ? '2099-01-01' : null }; } }) },
-    '../services/paymentRecovery': { savePendingPayment: async () => { if (storageError) throw Error('Storage full'); }, clearPendingPayment: async () => onClearPending?.() },
+    '../services/paymentRecovery': { savePendingPayment: async (...value) => { saved.push(value); if (storageError) throw Error('Storage full'); }, clearPendingPayment: async () => onClearPending?.() },
     '../services/appData': { getSubscriptionInfo }, '../services/api': api, '../services/paymentCheckout': service,
-    'react-native-razorpay': { __esModule: true, default: { open: async options => { opened++; sdkOptions.push(options); if (sdkError) throw sdkError; return response; } } },
+    'react-native-razorpay': { __esModule: true, default: { open: async options => { opened++; sdkOptions.push(options); if (sdkError) throw sdkError; return sdkPromise || response; } } },
   })('src/screens/PaymentWebViewScreen.js').default;
-  const props = { navigation: { reset: value => resets.push(value) }, route: { params: hosted ? { url: 'https://rzp.io/i/fixture', expectedMembership } : { fromRegistration, pendingPayment, checkout: { mode, key: 'rzp_test_fixture', data: { id: mode === 'trial' ? 'sub_fixture' : 'order_fixture' }, selectedCategories: ['motor'], planId: 'plan_fixture' } } } };
+  const props = { navigation: { reset: value => resets.push(value) }, route: { params: hosted ? { url: 'https://rzp.io/i/fixture', expectedMembership } : { fromRegistration, pendingPayment, checkout: { mode, key: 'rzp_test_fixture', data: { id: mode === 'trial' ? 'sub_fixture' : 'order_fixture' }, selectedCategories: ['motor'], planId: 'plan_fixture', previousPlanId, previousValidTill } } } };
   function render() {
     index = 0;
     let tree = screen(props);
@@ -262,7 +264,7 @@ function paymentHarness({ response, sdkError, verificationError, active = true, 
   const tree = render();
   function find(node, type) { if (!node || typeof node !== 'object') return; if (node.type === type) return node; for (const child of (node.props?.children || []).flat(Infinity)) { const found = find(child, type); if (found) return found; } }
   const buttons = (node, result = []) => { if (!node || typeof node !== 'object') return result; if (node.type === 'Button') result.push(node); (node.props?.children || []).flat(Infinity).forEach(child => buttons(child, result)); return result; };
-  return { tree, render, effects, alerts, verifiedBodies, resets, openedUrls, refreshes, sdkOptions, appState: state => appStateListeners.slice().forEach(fn=>fn(state)), buttons: () => buttons(render()), opened: () => opened, web: () => find(tree, 'WebView') };
+  return { tree, render, effects, alerts, verifiedBodies, resets, openedUrls, refreshes, sdkOptions, saved, reconciliations, timers, appState: state => appStateListeners.slice().forEach(fn=>fn(state)), buttons: () => buttons(render()), opened: () => opened, web: () => find(tree, 'WebView') };
 }
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -282,10 +284,11 @@ test('native SDK success verifies on backend, refreshes membership, and returns 
 });
 
 test('existing customer returns to Home automatically after the SDK result and server verification', async () => {
-  let resolve;
+  let resolve, paid=false;
   const response = new Promise(r=>{resolve=r;});
-  const h=paymentHarness({fromRegistration:false,response});h.effects.forEach(effect=>effect());await settle();
+  const h=paymentHarness({fromRegistration:false,response,refreshProfile:async()=>({activePlan:paid?{_id:'plan_fixture'}:null,planExpiryDate:paid?'2099-01-01':null})});h.effects.forEach(effect=>effect());await settle();
   h.appState('background');h.appState('active');await settle();assert.equal(h.verifiedBodies.length,0);assert.equal(h.resets.length,0);
+  paid=true;
   resolve({razorpay_order_id:'order_fixture',razorpay_payment_id:'pay_fixture',razorpay_signature:'fixture-signature'});await settle();
   assert.equal(h.resets.length,1);assert.equal(h.resets[0].routes[0].name,'Home');assert.equal(h.alerts.at(-1)[0],'Payment successful');
   h.appState('active');await settle();assert.equal(h.verifiedBodies.length,1);assert.equal(h.resets.length,1);assert.equal(h.openedUrls.length,0);
@@ -322,12 +325,12 @@ test('a verified payment awaiting activation never shows a false active-plan suc
   assert.match(JSON.stringify(h.render()), /Payment verified.*Do not pay again/);
 });
 
-test('checkout cancellation does not submit verification or activate a plan', async () => {
-  const h = paymentHarness({ sdkError: { code: 0, description: 'Cancelled' } });
+test('checkout cancellation checks server state without inventing a receipt or activating an unpaid plan', async () => {
+  const h = paymentHarness({ active:false,sdkError: { code: 0, description: 'Cancelled' } });
   h.effects.forEach(effect => effect());
   await settle();
   assert.equal(h.verifiedBodies.length, 0);
-  assert.equal(h.refreshes.length, 0);
+  assert.equal(h.refreshes.length, 1);
   assert.equal(h.resets.length, 0);
 });
 
@@ -345,12 +348,99 @@ test('status check recovers a committed activation without repeating a timed-out
   const h = paymentHarness({ verificationError: Error('request timeout'), response: { razorpay_order_id: 'order_fixture', razorpay_payment_id: 'pay_fixture', razorpay_signature: 'fixture-signature' } });
   h.effects.forEach(effect => effect());
   await settle();
-  assert.equal(h.alerts[0][0], 'Confirmation pending');
-  await h.buttons()[1].props.onPress();
+  assert.equal(h.alerts[0][0], 'Membership active');
   assert.equal(h.refreshes.length, 1);
   assert.equal(h.alerts.at(-1)[0], 'Membership active');
   assert.equal(h.verifiedBodies.length, 1);
   assert.equal(h.opened(), 1);
+});
+
+test('SDK generic error automatically checks server access and never shows it as a failed debit', async () => {
+  const h=paymentHarness({fromRegistration:false,sdkError:{code:2,description:'Something went wrong'}});
+  h.effects.forEach(effect=>effect());await settle();
+  assert.equal(h.opened(),1);assert.equal(h.reconciliations.length,1);assert.equal(h.verifiedBodies.length,0);
+  assert.equal(h.resets[0].routes[0].name,'Home');assert.equal(h.alerts.some(x=>/Something went wrong|not completed/.test(JSON.stringify(x))),false);
+});
+test('missing SDK callback recovers on foreground without reopening or charging again', async () => {
+  const h=paymentHarness({fromRegistration:false,sdkPromise:new Promise(()=>{})});
+  h.effects.forEach(effect=>effect());await settle();
+  assert.equal(h.saved.length,1);assert.equal(h.saved[0][2],undefined);
+  h.appState('background');h.appState('active');await settle();
+  assert.equal(h.reconciliations.length,1);assert.equal(h.resets[0].routes[0].name,'Home');assert.equal(h.opened(),1);
+});
+test('storage failure prevents opening an untracked payment', async () => {
+  const h=paymentHarness({storageError:true});h.effects.forEach(effect=>effect());await settle();
+  assert.equal(h.opened(),0);assert.equal(h.verifiedBodies.length,0);assert.match(JSON.stringify(h.render()),/No new payment was started/);
+});
+test('receipt-less process restart checks the saved order and never opens checkout automatically', async () => {
+  const h=paymentHarness({fromRegistration:false,pendingPayment:{receipt:null},active:false});h.effects.forEach(effect=>effect());await settle();
+  assert.equal(h.opened(),0);assert.equal(h.reconciliations.length,1);assert.equal(h.resets.length,0);assert.equal(h.verifiedBodies.length,0);
+});
+test('unchanged old membership and a forged reconciliation cannot confirm a renewal', async () => {
+  const h=paymentHarness({sdkError:{code:2},previousPlanId:'plan_fixture',previousValidTill:'2099-01-01',reconcile:async()=>({data:{success:true,data:{verified:true,state:'paid',reference:'order_other',planId:'plan_fixture'}}})});
+  h.effects.forEach(effect=>effect());await settle();assert.equal(h.resets.length,0);assert.equal(h.verifiedBodies.length,0);assert.match(JSON.stringify(h.render()),/not confirmed/);
+});
+test('trusted owned-order reconciliation can confirm a renewal even if SDK callback is absent', async () => {
+  const h=paymentHarness({sdkError:{code:2},previousPlanId:'plan_fixture',previousValidTill:'2099-01-01',reconcile:async()=>({data:{success:true,data:{verified:true,state:'paid',reference:'order_fixture',planId:'plan_fixture'}}})});
+  h.effects.forEach(effect=>effect());await settle();assert.equal(h.resets.length,1);assert.equal(h.verifiedBodies.length,0);assert.equal(h.opened(),1);
+});
+test('pending SDK return polls with bounded delays and cancels all timers on unmount', async () => {
+  const h=paymentHarness({active:false,sdkError:{code:2}});const cleanup=h.effects.map(effect=>effect());await settle();
+  for(let index=0;index<4;index++){const entry=[...h.timers][0];assert.ok(entry);h.timers.delete(entry[0]);entry[1].fn();await settle();}
+  assert.equal(h.reconciliations.length,5);assert.equal(h.timers.size,0);assert.equal(h.opened(),1);
+  cleanup.forEach(fn=>fn?.());h.appState('active');await settle();assert.equal(h.reconciliations.length,5);
+});
+test('receipt-less context survives restart, and concurrent updates cannot erase its receipt', async () => {
+  const store=new Map();const load=loader({'./storage':{__esModule:true,default:{getItem:async k=>store.get(k),setItemDurable:async(k,v)=>store.set(k,v),removeItem:async k=>store.delete(k)}}});
+  const service=load('src/services/paymentRecovery.js'),user={_id:'a'},order={mode:'direct',data:{id:'order_saved'},planId:'gold'};
+  await service.savePendingPayment(user,order);assert.equal((await service.readPendingPayment(user)).receipt,null);
+  const receipt={razorpay_payment_id:'pay_saved',razorpay_order_id:'order_saved',razorpay_signature:'fixture'};
+  await Promise.all([service.savePendingPayment(user,order,receipt,true),service.savePendingPayment(user,order)]);
+  const saved=await service.readPendingPayment(user);assert.equal(saved.receipt.razorpay_payment_id,'pay_saved');assert.equal(saved.verified,true);
+});
+test('a complete signed receipt in an SDK error is verified through the normal backend path',async()=>{
+  const h=paymentHarness({sdkError:{code:2,description:JSON.stringify({metadata:{payment_id:'pay_recovered',order_id:'order_fixture',signature:'a'.repeat(64)}})}});
+  h.effects.forEach(effect=>effect());await settle();assert.equal(h.verifiedBodies.length,1);assert.equal(h.verifiedBodies[0].razorpay_payment_id,'pay_recovered');assert.equal(h.resets.length,1);
+});
+test('an SDK error cannot fabricate a receipt from incomplete or mismatched metadata',()=>{
+  const order={key:'fixture',data:{id:'order_fixture'},planId:'gold'};
+  assert.equal(checkout.recoverReceiptFromSdkError(order,{metadata:{payment_id:'pay_one',order_id:'order_fixture'}}),null);
+  assert.equal(checkout.recoverReceiptFromSdkError(order,{metadata:{payment_id:'pay_one',order_id:'order_other',signature:'a'.repeat(64)}}),null);
+  const loop={};loop.error=loop;assert.equal(checkout.recoverReceiptFromSdkError(order,loop),null);
+});
+test('an unpaid checkout can be deferred without losing its reference or replacing a newer payment',async()=>{
+  const store=new Map();const service=loader({'./storage':{__esModule:true,default:{getItem:async k=>store.get(k),setItemDurable:async(k,v)=>store.set(k,v),removeItem:async k=>store.delete(k)}}})('src/services/paymentRecovery.js');
+  const user={_id:'one'},old={mode:'direct',planId:'old',data:{id:'order_old'}},next={mode:'trial',planId:'new',data:{id:'sub_new'}};
+  await service.savePendingPayment(user,old);await service.deferUnpaidCheckout(user,old);
+  assert.equal(await service.readPendingPayment(user),null);await service.savePendingPayment(user,next);
+  assert.equal((await service.readSavedPayments(user)).length,2);assert.deepEqual(await service.readSavedPayments({_id:'two'}),[]);
+  const receipt={razorpay_payment_id:'pay_late',razorpay_order_id:'order_old',razorpay_signature:'fixture'};
+  await service.savePendingPayment(user,old,receipt,true);
+  assert.equal((await service.readPendingPayment(user)).checkout.data.id,'sub_new');
+  assert.equal((await service.readSavedPayments(user)).find(p=>p.checkout.data.id==='order_old').receipt.razorpay_payment_id,'pay_late');
+  await service.clearPendingPayment(user,old);assert.equal((await service.readSavedPayments(user)).length,1);
+  assert.equal((await service.readPendingPayment(user)).checkout.data.id,'sub_new');
+});
+
+test('defer never releases a receipt-bearing checkout or loses an old reference on a storage error',async()=>{
+  for(const proof of [false,true]){
+    const store=new Map();let fail=false;
+    const service=loader({'./storage':{__esModule:true,default:{getItem:async k=>store.get(k),setItemDurable:async(k,v)=>{if(fail&&v==='null')throw Error('Storage full');store.set(k,v);},removeItem:async k=>store.delete(k)}}})('src/services/paymentRecovery.js');
+    const user={_id:'a'},old={data:{id:'order_old'}};
+    await service.savePendingPayment(user,old,proof?{razorpay_payment_id:'pay_old'}:null);fail=true;
+    await assert.rejects(service.deferUnpaidCheckout(user,old));
+    assert.equal((await service.readPendingPayment(user)).checkout.data.id,'order_old');
+    assert.equal((await service.readSavedPayments(user)).length,1);
+    await assert.rejects(service.savePendingPayment(user,{data:{id:'order_new'}}));
+  }
+});
+
+test('closing an unconfirmed payment returns an existing customer to Home and keeps registration gating',async()=>{
+  for(const fromRegistration of [false,true]){
+    const h=paymentHarness({fromRegistration,active:false,pendingPayment:{receipt:null}});
+    h.buttons()[0].props.onPress();const close=h.alerts.at(-1)[2].find(action=>action.text==='Close');close.onPress();
+    assert.equal(h.resets.at(-1).routes[0].name,fromRegistration?'Subscription':'Home');
+  }
 });
 
 test('an unrelated active plan cannot confirm the purchased upgrade', async () => {
@@ -369,11 +459,11 @@ test('restarting with a pending receipt checks status without opening or chargin
 });
 
 test('subscription receipt follows the subscription verification endpoint contract', async () => {
-  const h = paymentHarness({ mode: 'trial', storageError: true, response: { razorpay_subscription_id: 'sub_fixture', razorpay_payment_id: 'pay_fixture', razorpay_signature: 'fixture' } });
+  const h = paymentHarness({ mode: 'trial', response: { razorpay_subscription_id: 'sub_fixture', razorpay_payment_id: 'pay_fixture', razorpay_signature: 'fixture' } });
   h.effects.forEach(effect => effect()); await settle();
   assert.equal(h.verifiedBodies[0].razorpay_subscription_id, 'sub_fixture');
   assert.equal(h.verifiedBodies[0].razorpay_order_id, undefined);
-  assert.equal(h.alerts.at(-1)[0], 'Payment successful');
+  assert.equal(h.alerts.at(-1)[0], 'Trial / Autopay confirmed');
 });
 
 test('a paid activePlan survives cancelled autopay, but explicit admin revocation wins over stale active flags', () => {
@@ -398,6 +488,8 @@ test('durable receipt recovery survives reload, isolates accounts, and retains a
   assert.equal((await loader(mocks)('src/services/paymentRecovery.js').readPendingPayment(user)).receipt.razorpay_payment_id, 'pay_one');
   assert.equal(await recovery.readPendingPayment({ _id: 'two' }), null);
   assert.doesNotMatch([...store.values()][0], /private-fixture|secret-fixture/);
+  await assert.rejects(recovery.savePendingPayment(user, { ...order, data: { id: 'order_two' } }, { razorpay_payment_id: 'pay_two' }), /still pending/);
+  await recovery.clearPendingPayment(user, order);
   await recovery.savePendingPayment(user, { ...order, data: { id: 'order_two' } }, { razorpay_payment_id: 'pay_two' });
   await recovery.clearPendingPayment(user, order);
   assert.equal((await recovery.readPendingPayment(user)).receipt.razorpay_payment_id, 'pay_two');

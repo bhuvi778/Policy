@@ -689,7 +689,7 @@ export const createMaterial = (body, options = {}) =>
     body,
   });
 
-export const getMaterialTags = () => apiRequest('/api/materials/tags');
+export const getMaterialTags = (params = {}, options = {}) => apiRequest('/api/materials/tags', { ...options, params });
 
 export const downloadMaterial = (id, body = {}) =>
   apiRequest(`/api/materials/${id}/download`, { method: 'POST', body });
@@ -727,13 +727,21 @@ export const verifyPaymentOrder = (body) =>
   apiRequest('/api/payments/verify', {
     method: 'POST',
     body,
+    timeout: 30000,
   });
 
 export const verifyPaymentSubscription = (body) =>
   apiRequest('/api/payments/verify-subscription', {
     method: 'POST',
     body,
+    timeout: 30000,
   });
+
+export const reconcilePayment = (checkout) => apiRequest('/api/payments/reconcile', {
+  method: 'POST', cache: false, timeout: 20000,
+  body: { reference: checkout?.data?.id, mode: checkout?.mode === 'trial' ? 'trial' : 'direct' },
+});
+export const cancelPaymentAutopay = () => apiRequest('/api/payments/cancel-autopay', { method: 'POST', cache: false, timeout: 30000, body: {} });
 
 export const getTrainingCategories = (options = {}) =>
   apiRequest('/api/trainings/categories', options);

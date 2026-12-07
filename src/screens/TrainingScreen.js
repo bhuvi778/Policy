@@ -7,7 +7,9 @@ import {
   Linking,
   StatusBar,
   StyleSheet,
+  ScrollView,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -19,6 +21,7 @@ import { getSubscriptionInfo } from '../services/appData';
 import { getPlans } from '../services/api';
 import { loadTrainingCategories, loadTrainingVideos } from '../services/trainingData';
 import { SHOW_PLAN_ENTRY_POINTS } from '../utils/platform';
+import { normalizeFilterText } from '../utils/contentFilters';
 
 const unwrapList = (payload) => {
   if (Array.isArray(payload)) return payload;
@@ -101,7 +104,22 @@ const TrainingScreen = ({ navigation }) => {
   const [plansFailed, setPlansFailed] = useState(false);
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [loadError, setLoadError] = useState('');
-  const visibleCategories = useMemo(() => mergeCategoriesWithTrainings(categories, trainings), [categories, trainings]);
+  const [trainingQuery, setTrainingQuery] = useState('');
+  const [activeModule, setActiveModule] = useState('all');
+  const allCategories = useMemo(() => mergeCategoriesWithTrainings(categories, trainings), [categories, trainings]);
+  const trainingCategoryId = training => { const category = training.categoryId || training.category; return typeof category === 'object' ? getId(category) : String(category || ''); };
+  const filteredTrainings = useMemo(() => {
+    const query = normalizeFilterText(trainingQuery);
+    return trainings.filter(training => !query || normalizeFilterText([
+      training.title, training.description,
+      allCategories.find(category => getId(category) === trainingCategoryId(training))?.name,
+      training.categoryId?.name, training.category?.name,
+    ].filter(Boolean).join(' ')).includes(query));
+  }, [trainings, allCategories, trainingQuery]);
+  const visibleCategories = useMemo(() => allCategories.filter(category =>
+    (activeModule === 'all' || getId(category) === activeModule) &&
+    (!trainingQuery.trim() || normalizeFilterText(category.name || category.title).includes(normalizeFilterText(trainingQuery)) || filteredTrainings.some(training => trainingCategoryId(training) === getId(category)))
+  ), [allCategories, activeModule, trainingQuery, filteredTrainings]);
 
   const allowedTrainingNames = useMemo(() => {
     const rawActivePlan = user.activePlan;
@@ -194,7 +212,7 @@ const TrainingScreen = ({ navigation }) => {
   const renderCategory = ({ item }) => {
     const title = item.name || item.title || 'Training';
     const normalized = normalizeName(title);
-    const categoryTrainings = trainings.filter((training) => {
+    const categoryTrainings = filteredTrainings.filter((training) => {
       const category = training.categoryId || training.category || {};
       const categoryId = typeof category === 'object' ? getId(category) : String(category || '');
       const categoryName = typeof category === 'object' ? category.name || category.title : category;
@@ -235,6 +253,8 @@ const TrainingScreen = ({ navigation }) => {
           )
         ) : null}
       </View>
+
+
     );
   };
 
@@ -249,6 +269,16 @@ const TrainingScreen = ({ navigation }) => {
           <Text style={styles.headerTitle}>Training</Text>
           <Text style={styles.headerSub}>{subscription.name}</Text>
         </View>
+      </View>
+
+      <View style={{ padding: 14, backgroundColor: '#fff' }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <TextInput accessibilityLabel="Search training" placeholder="Search training..." placeholderTextColor={Colors.textLight} value={trainingQuery} onChangeText={setTrainingQuery} style={{ flex: 1, minHeight: 44, paddingHorizontal: 12, backgroundColor: '#F5F6F8', borderRadius: 10, color: Colors.textDark }} />
+          {trainingQuery || activeModule !== 'all' ? <TouchableOpacity accessibilityLabel="Clear training filters" onPress={() => { setTrainingQuery(''); setActiveModule('all'); }}><Text style={{ color: Colors.primary, fontWeight: '700' }}>Clear</Text></TouchableOpacity> : null}
+        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingTop: 10 }}>
+          {[{ _id: 'all', name: 'All Modules' }, ...allCategories].map(category => <TouchableOpacity key={getId(category)} accessibilityRole="button" accessibilityState={{ selected: activeModule === getId(category) }} onPress={() => setActiveModule(getId(category))} style={{ paddingVertical: 9, paddingHorizontal: 12, borderRadius: 18, backgroundColor: activeModule === getId(category) ? Colors.primary : '#F1F2F4' }}><Text style={{ color: activeModule === getId(category) ? '#fff' : Colors.textDark, fontWeight: '700', fontSize: 12 }}>{category.name || category.title}</Text></TouchableOpacity>)}
+        </ScrollView>
       </View>
 
       {loading && !visibleCategories.length ? (
@@ -266,7 +296,7 @@ const TrainingScreen = ({ navigation }) => {
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
-              <Text style={styles.emptyText}>{loadError || 'No training content is available yet.'}</Text>
+              <Text style={styles.emptyText}>{trainingQuery || activeModule !== 'all' ? 'No training matches these filters.' : loadError || 'No training content is available yet.'}</Text>
             </View>
           }
         />

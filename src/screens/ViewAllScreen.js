@@ -17,7 +17,9 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 import { ScrollView as GestureScrollView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Colors } from '../theme/colors';
-import ContentTypeTiles from '../components/ContentTypeTiles';
+import ContentFilters from '../components/ContentFilters';
+import useMaterialFilters from '../hooks/useMaterialFilters';
+import { inferMaterialScope, uniqueContentItems, matchesContentFilters } from '../utils/contentFilters';
 import RecipientSheet from '../components/RecipientSheet';
 import ProfileFooterPreview from '../components/ProfileFooterPreview';
 import MediaCardPreview from '../components/MediaCardPreview';
@@ -26,7 +28,6 @@ import { isDocumentItem, isMediaCollection, isMediaItem } from '../utils/materia
 
 const { width } = Dimensions.get('window');
 const CARD_WIDTH = (width - 28 - 8) / 2;
-const LANGUAGES = ['All', 'Hindi', 'English'];
 
 const normalizeText = (value = '') =>
   String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -142,9 +143,6 @@ const getCategoryMeta = (item = {}, pageTitle = '', options = {}) => {
   return { id: id || normalizeKey(label) || 'other', label };
 };
 
-const getLanguageValue = (item = {}) =>
-  normalizeText(item.language || item.raw?.language || '');
-
 const ViewAllScreen = ({ route, navigation }) => {
   const {
     title,
@@ -157,59 +155,21 @@ const ViewAllScreen = ({ route, navigation }) => {
     () => (Array.isArray(contentTypeTiles) ? contentTypeTiles.filter((tile) => tile?.id) : []),
     [contentTypeTiles],
   );
-  const initialTypeId = activeContentTypeId || typeTiles.find((tile) => tile?.title === title)?.id || '';
-  const [selectedContentTypeId, setSelectedContentTypeId] = useState(initialTypeId);
-  const selectedTypeTile = useMemo(
-    () => typeTiles.find((tile) => tile.id === selectedContentTypeId),
-    [selectedContentTypeId, typeTiles],
-  );
-  const pageTitle = selectedTypeTile?.title || title;
-  const pageData = selectedTypeTile?.data || data;
-  const [activeLanguage, setActiveLanguage] = useState('All');
+  const initialFormat = { bannersImages: 'images', reels: 'reels', aiReels: 'aiReels', pdfs: 'pdfs', presentations: 'presentations' }[activeContentTypeId] || 'all';
+  const pageTitle = typeTiles.length > 1 ? 'Materials' : title;
+  const pageData = useMemo(() => uniqueContentItems([...data, ...typeTiles.flatMap(tile => tile.data || [])]), [data, typeTiles]);
   const [activeCategory, setActiveCategory] = useState('all');
-  const [searchText, setSearchText] = useState('');
   const [sheetVisible, setSheetVisible] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
   const categoryListRef = useRef(null);
   const categoryOffsetRef = useRef(0);
   const mediaMode = isMediaCollection(pageTitle, []);
-  const visibleTypeTiles = useMemo(
-    () => typeTiles.map((tile) => ({ ...tile, active: tile.id === selectedContentTypeId })),
-    [selectedContentTypeId, typeTiles],
-  );
 
   useEffect(() => {
     setActiveCategory('all');
-    setSearchText('');
-    setActiveLanguage('All');
     categoryOffsetRef.current = 0;
     categoryListRef.current?.scrollTo?.({ x: 0, animated: false });
   }, [pageData, pageTitle]);
-
-  const baseFilteredData = useMemo(() => {
-    const query = normalizeText(searchText);
-    const language = normalizeText(activeLanguage);
-
-    return (Array.isArray(pageData) ? pageData : []).filter((item) => {
-      const itemLanguage = getLanguageValue(item);
-      const languageMatches = language === 'all' || !itemLanguage || itemLanguage.includes(language);
-      const text = normalizeText([
-        item.title,
-        item.subtitle,
-        item.quote,
-        item.bannerGroupTitle,
-        item.section,
-        item.categoryName,
-        item.subcategoryName,
-        item.type,
-        item.raw?.bannerGroupTitle,
-        item.raw?.section,
-        item.raw?.title,
-        item.raw?.description,
-      ].filter(Boolean).join(' '));
-      return languageMatches && (!query || text.includes(query));
-    });
-  }, [activeLanguage, pageData, searchText]);
 
   const groupCategoriesByRoot = useMemo(() => {
     const roots = new Set(
@@ -220,9 +180,20 @@ const ViewAllScreen = ({ route, navigation }) => {
     return roots.size > 1;
   }, [pageData]);
 
+  const scope = inferMaterialScope(pageData, route.params?.filterScope || {});
+  const facetItem = activeCategory === 'all' ? null : pageData.find(item => getCategoryMeta(item, pageTitle, { groupByRoot: groupCategoriesByRoot }).id === activeCategory);
+  if (facetItem) {
+    const subIds = [facetItem.subcategoryId, facetItem.rootSubcategoryId, facetItem.parentSubcategoryId].map(readObjectId);
+    if (subIds.includes(activeCategory)) scope.subcategoryId = activeCategory;
+    else if (readObjectId(facetItem.categoryId) === activeCategory) { scope.categoryId = activeCategory; scope.subcategoryId = ''; }
+  }
+  const localItems = useMemo(() => pageData.filter(item => activeCategory === 'all' || getCategoryMeta(item, pageTitle, { groupByRoot: groupCategoriesByRoot }).id === activeCategory), [pageData, pageTitle, groupCategoriesByRoot, activeCategory]);
+  const materialFilters = useMaterialFilters(localItems, { scopeKey: `${title}:${route.params?.filterScope?.categoryId || ''}:${route.params?.filterScope?.subcategoryId || ''}`, scope, profileRole: route.params?.profileRole || '', initialFormat });
+  const baseFilteredData = materialFilters.items;
+
   const categoryOptions = useMemo(() => {
     const optionsById = new Map();
-    baseFilteredData.forEach((item) => {
+    pageData.filter(item => matchesContentFilters(item, materialFilters.filters)).forEach((item) => {
       const meta = getCategoryMeta(item, pageTitle, { groupByRoot: groupCategoriesByRoot });
       const current = optionsById.get(meta.id);
       if (current) {
@@ -232,10 +203,10 @@ const ViewAllScreen = ({ route, navigation }) => {
       }
     });
     return [
-      { id: 'all', label: 'All', count: baseFilteredData.length },
+      { id: 'all', label: 'All', count: pageData.length },
       ...Array.from(optionsById.values()),
     ];
-  }, [baseFilteredData, groupCategoriesByRoot, pageTitle]);
+  }, [pageData, materialFilters.filters, groupCategoriesByRoot, pageTitle]);
 
   const filteredData = useMemo(() => {
     if (activeCategory === 'all') return baseFilteredData;
@@ -336,55 +307,12 @@ const ViewAllScreen = ({ route, navigation }) => {
         </View>
       </View>
 
-      <View style={styles.langTabBar}>
-        <RNScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.langScroll}>
-          {LANGUAGES.map((language) => (
-            <TouchableOpacity
-              key={language}
-              style={[styles.langTab, activeLanguage === language && styles.langTabActive]}
-              onPress={() => setActiveLanguage(language)}
-              activeOpacity={0.82}
-            >
-              <Text style={[styles.langTabText, activeLanguage === language && styles.langTabTextActive]}>
-                {language}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </RNScrollView>
-      </View>
-
-      {visibleTypeTiles.length > 1 ? (
-        <ContentTypeTiles
-          tiles={visibleTypeTiles}
-          onPress={(tile) => {
-            if (!tile?.data?.length) {
-              Alert.alert(tile?.title || 'Content', 'No content is available for this type right now.');
-              return;
-            }
-            setSelectedContentTypeId(tile.id);
-          }}
-        />
-      ) : null}
+      <ContentFilters filters={materialFilters.filters} onChange={materialFilters.setFilters} onReset={() => { materialFilters.reset(); setActiveCategory('all'); }} tags={materialFilters.tags} count={filteredData.length} loading={materialFilters.loading} error={materialFilters.error} onRetry={materialFilters.retry} openInitially={!!route.params?.openFilters} />
 
       <View style={styles.filterPanel}>
         <View style={styles.filterTitleRow}>
-          <Text style={styles.filterTitle}>Filter {pageTitle}</Text>
+          <Text style={styles.filterTitle}>Categories</Text>
           <Text style={styles.filterMeta}>{filteredData.length}/{baseFilteredData.length}</Text>
-        </View>
-        <View style={styles.searchBox}>
-          <Ionicons name="search" size={18} color={Colors.textGray} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder={mediaMode ? 'Search reels' : 'Search content'}
-            placeholderTextColor={Colors.textLight}
-            value={searchText}
-            onChangeText={setSearchText}
-          />
-          {searchText ? (
-            <TouchableOpacity onPress={() => setSearchText('')} activeOpacity={0.75}>
-              <MaterialIcons name="close" size={18} color={Colors.textGray} />
-            </TouchableOpacity>
-          ) : null}
         </View>
           <View style={styles.categoryRowWrap}>
             <TouchableOpacity
@@ -426,6 +354,8 @@ const ViewAllScreen = ({ route, navigation }) => {
 
       <FlatList
         data={filteredData}
+        onEndReached={materialFilters.loadMore}
+        onEndReachedThreshold={0.5}
         keyExtractor={(item, index) => `${item.id || item._id || item.title || 'item'}-${index}`}
         renderItem={renderCard}
         numColumns={2}
@@ -437,9 +367,11 @@ const ViewAllScreen = ({ route, navigation }) => {
         initialNumToRender={6}
         updateCellsBatchingPeriod={40}
         windowSize={5}
+        ListFooterComponent={materialFilters.hasMore ? <TouchableOpacity style={{ padding: 16, alignItems: 'center' }} onPress={materialFilters.loadMore}><Text style={{ color: Colors.primary }}>{materialFilters.loading ? 'Loading more...' : 'Load more results'}</Text></TouchableOpacity> : null}
         ListEmptyComponent={(
           <View style={styles.emptyWrap}>
-            <Text style={styles.emptyText}>No content found for selected filters.</Text>
+            <Text style={styles.emptyText}>{materialFilters.loading ? 'Finding matching content...' : 'No content found for selected filters.'}</Text>
+            {materialFilters.active ? <TouchableOpacity onPress={() => { materialFilters.reset(); setActiveCategory('all'); }}><Text style={{ color: Colors.primary, marginTop: 12 }}>Clear filters</Text></TouchableOpacity> : null}
           </View>
         )}
       />

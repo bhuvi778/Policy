@@ -23,7 +23,7 @@ const checks = [...new Set([...files,...bundledAppFiles])].map(file => {
   const index = map.sources.findIndex(source => source.replaceAll('\\','/').endsWith(file));
   return { file, matches: index >= 0 && normalize(map.sourcesContent[index]) === normalize(fs.readFileSync(file,'utf8')) };
 });
-const output = process.argv[2] || 'outputs/playstore-v53/source-verification.json';
+const output = process.argv[2] || 'outputs/playstore-v54/source-verification.json';
 fs.mkdirSync(path.dirname(output), {recursive:true});
 fs.writeFileSync(output, JSON.stringify(checks,null,2)+'\n');
 console.log(JSON.stringify(checks));

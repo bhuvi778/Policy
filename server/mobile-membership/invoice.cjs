@@ -13,7 +13,7 @@ exports.createInvoicePdf = async (receipt, seller) => {
     'Payment Receipt', `Number: ${receipt.invoiceNumber}`,
     `Date: ${new Date(receipt.capturedAt).toISOString().slice(0, 10)}`,
     `Customer: ${receipt.customerName || ''}`, receipt.customerEmail || '', `Mobile: ${receipt.customerMobile || ''}`,
-    `Plan: ${receipt.planName}`, `Payment: ${receipt._id}`, `Order: ${receipt.orderId}`,
+    `Plan: ${receipt.planName}`, `Payment: ${receipt._id}`, `${String(receipt.orderId).startsWith('sub_') ? 'Subscription' : 'Order'}: ${receipt.orderId}`,
     `Paid: ${receipt.currency} ${(receipt.amount / 100).toFixed(2)}`,
     `Membership valid until: ${new Date(receipt.expiresAt).toISOString().slice(0, 10)}`,
     'Payment confirmed by Razorpay. No additional payment is due.',
